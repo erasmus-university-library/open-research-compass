@@ -136,8 +136,10 @@ helm upgrade "$HELM_RELEASE" ./deploy/helm/duck-agent \
   ${AUTH_USER:+--set "auth.user=${AUTH_USER}"} \
   ${AUTH_PASSWORD:+--set "auth.password=${AUTH_PASSWORD}"} \
   ${AUTH_SECRET:+--set "auth.secret=${AUTH_SECRET}"} \
-  --set "embeddings.port=8080" \
-  --wait \
+  --set "embeddings.port=8080"
+
+kubectl rollout status deployment/"$SERVICE" \
+  --namespace "$HELM_NAMESPACE" \
   --timeout "$TIMEOUT"
 
 # ---------------------------------------------------------------------------
