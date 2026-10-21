@@ -23,7 +23,7 @@ export async function POST(req: NextRequest) {
   const res = NextResponse.redirect(new URL("/", baseUrl(req)));
   res.cookies.set(SESSION_COOKIE, token, {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure: req.headers.get("x-forwarded-proto") === "https",
     sameSite: "lax",
     maxAge: MAX_AGE,
     path: "/",
