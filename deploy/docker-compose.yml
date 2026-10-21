@@ -59,6 +59,9 @@ services:
       dockerfile: Dockerfile
     environment:
       AGENT_URL: http://agent:8000/
+      AUTH_USER: ${AUTH_USER:-admin}
+      AUTH_PASSWORD: ${AUTH_PASSWORD}
+      AUTH_SECRET: ${AUTH_SECRET}
     ports:
       - "3000:3000"
     depends_on:
