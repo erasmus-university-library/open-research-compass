@@ -115,6 +115,11 @@ AZURE_AI_API_BASE=https://your-endpoint.services.ai.azure.com/models
 
 # Model (optional, change if using a different provider)
 MODEL_NAME=azure_ai/Mistral-Large-3
+
+# Login credentials for the web interface (required)
+AUTH_USER=admin
+AUTH_PASSWORD=change-me
+AUTH_SECRET=change-me-to-a-long-random-string
 ```
 
 **Using a different LLM provider?** Set `MODEL_NAME` to the [LiteLLM model string](https://docs.litellm.ai/docs/providers) for your provider and add that provider's key instead. For example:
@@ -168,7 +173,7 @@ Docker will build the four service images and start them in order. The first bui
 
 The embeddings service loads the model on first start. Allow around 2 minutes before the app is fully ready.
 
-Open [http://localhost:3000](http://localhost:3000) in your browser.
+Open [http://localhost:3000](http://localhost:3000) in your browser and log in with the `AUTH_USER` / `AUTH_PASSWORD` you set in `.env`.
 
 ---
 
@@ -183,6 +188,9 @@ All configuration is read from `.env`. The full list:
 | `MODEL_NAME` | no | `azure_ai/Mistral-Large-3` | LiteLLM model string for the agent |
 | `EMBEDDING_MODEL` | no | `BAAI/bge-m3` | Embedding model used by the embedding service and `build_duckdb.py` |
 | `DB_PATH` | no | `academic.duckdb` | Path to the DuckDB file inside the container |
+| `AUTH_USER` | yes | — | Username for the login page |
+| `AUTH_PASSWORD` | yes | — | Password for the login page |
+| `AUTH_SECRET` | yes | — | Secret used to sign session cookies — use a long random string |
 
 ## Kubernetes / AKS deployment
 
