@@ -10,6 +10,11 @@ azureAiApiKey: ""     # --set azureAiApiKey=<key>
 azureAiApiBase: ""    # --set azureAiApiBase=<endpoint>
 modelName: "azure_ai/Mistral-Large-3"  # --set modelName=<model>
 
+auth:
+  user: ""            # --set auth.user=<username>
+  password: ""        # --set auth.password=<password>
+  secret: ""          # --set auth.secret=<long-random-string>
+
 storage:
   accountName: ""     # --set storage.accountName=<name>
   accountKey: ""      # --set storage.accountKey=<key>
