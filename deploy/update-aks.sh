@@ -110,14 +110,20 @@ az aks get-credentials \
 # ---------------------------------------------------------------------------
 log "Deploying $SERVICE:$TAG via Helm"
 
-# Load Azure AI credentials from .env if present
+# Load credentials from .env if present
 AZURE_AI_API_KEY="${AZURE_AI_API_KEY:-}"
 AZURE_AI_API_BASE="${AZURE_AI_API_BASE:-}"
 MODEL_NAME="${MODEL_NAME:-}"
+AUTH_USER="${AUTH_USER:-}"
+AUTH_PASSWORD="${AUTH_PASSWORD:-}"
+AUTH_SECRET="${AUTH_SECRET:-}"
 if [[ -f .env ]]; then
   AZURE_AI_API_KEY=$(grep -E '^AZURE_AI_API_KEY=' .env | cut -d= -f2-)
   AZURE_AI_API_BASE=$(grep -E '^AZURE_AI_API_BASE=' .env | cut -d= -f2-)
   MODEL_NAME=$(grep -E '^MODEL_NAME=' .env | cut -d= -f2-)
+  AUTH_USER=$(grep -E '^AUTH_USER=' .env | cut -d= -f2-)
+  AUTH_PASSWORD=$(grep -E '^AUTH_PASSWORD=' .env | cut -d= -f2-)
+  AUTH_SECRET=$(grep -E '^AUTH_SECRET=' .env | cut -d= -f2-)
 fi
 
 helm upgrade "$HELM_RELEASE" ./deploy/helm/duck-agent \
@@ -127,6 +133,9 @@ helm upgrade "$HELM_RELEASE" ./deploy/helm/duck-agent \
   --set "azureAiApiKey=${AZURE_AI_API_KEY}" \
   --set "azureAiApiBase=${AZURE_AI_API_BASE}" \
   ${MODEL_NAME:+--set "modelName=${MODEL_NAME}"} \
+  ${AUTH_USER:+--set "auth.user=${AUTH_USER}"} \
+  ${AUTH_PASSWORD:+--set "auth.password=${AUTH_PASSWORD}"} \
+  ${AUTH_SECRET:+--set "auth.secret=${AUTH_SECRET}"} \
   --set "embeddings.port=8080" \
   --wait \
   --timeout "$TIMEOUT"
