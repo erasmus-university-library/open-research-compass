@@ -1,6 +1,8 @@
 # Open Research Compass
 
-A multi-service AI agent that lets users query a [Pure](https://pure.eur.nl/) research information system (CRIS) dataset in natural language. Users can identify domain experts, search publications by topic, create author profiles, and run ad-hoc analytics against the underlying DuckDB database.
+A multi-service AI agent that lets users query a [Pure](https://pure.eur.nl/) research information system (CRIS) dataset in natural language. Users can identify domain experts, search publications by topic, create author profiles, and run ad-hoc analytics against the underlying database.
+
+The default backend is DuckDB. A Postgres-backed MCP server with an identical tool surface is also available as a parallel migration target — see [Postgres-backed MCP (experimental)](#postgres-backed-mcp-experimental).
 
 ## Architecture
 
@@ -20,6 +22,7 @@ User ──► Frontend (Next.js, :3000)
 |---|---|---|---|
 | `agent` | `services/agent/backend_agent.py` | 8000 | FastAPI + Google ADK root agent, AG-UI protocol |
 | `mcp` | `services/mcp/mcp_server.py` | 9000 | FastMCP SSE server — DuckDB tools exposed to the agent |
+| `mcp-postgres` | `services/mcp-postgres/mcp_server.py` | 9000 (9001 on host) | FastMCP SSE server — Postgres/pgvector tools, same surface as `mcp` (experimental, not wired to the agent by default) |
 | `embeddings` | `services/embeddings/embedding_service.py` | 8080 | FastAPI service serving `BAAI/bge-m3` embeddings |
 | `frontend` | `ui/` | 3000 | Next.js chat UI |
 
@@ -36,6 +39,8 @@ The root agent (Mistral via Azure AI) dispatches to five workflows:
 | **Open-ended analytics** | `get_schema` → `summarize_table` → `execute_query` |
 
 ### MCP tools (`services/mcp/mcp_server.py`)
+
+The same 8 tools, with the same names and signatures, are also implemented by `services/mcp-postgres/mcp_server.py` against Postgres — see [Postgres-backed MCP (experimental)](#postgres-backed-mcp-experimental).
 
 | Tool | Description |
 |---|---|
@@ -61,6 +66,43 @@ Built by `data/build_duckdb.py` from a JSONL export of the CRIS system.
 
 FTS index on `documents(title, abstract)` via the DuckDB `fts` extension.  
 Vector index via the DuckDB `vss` extension (cosine, HNSW).
+
+## Postgres-backed MCP (experimental)
+
+`services/mcp-postgres/` is a parallel implementation of the MCP server backed by Postgres instead of DuckDB, with the same tool names, signatures, and behavior. It's a migration target — not yet wired into the agent, Helm charts, or AKS deploy by default.
+
+Differences from the DuckDB backend:
+
+| DuckDB | Postgres |
+|---|---|
+| `vss` extension, `FLOAT[N]` columns, HNSW index | [`pgvector`](https://github.com/pgvector/pgvector) extension, `vector(N)` columns, HNSW index |
+| `fts` extension, BM25 ranking (`match_bm25`) | Native `tsvector` generated column + GIN index, ranked via `websearch_to_tsquery` (not true BM25 — ranking order may differ slightly) |
+| `SUMMARIZE` statement | Reimplemented per-column with `count`/`count(distinct)`/`min`/`max`/`avg`/`stddev`/`percentile_cont` |
+| Embedded, single-file database | Real Postgres server — needs a running instance and connection string |
+
+**Building the Postgres database:**
+
+```bash
+pip install -r data/requirements.txt
+python data/build_postgres.py --input data/sample_data.jsonl
+```
+
+Connection info is read from standard libpq env vars (`PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`) or pass `--dsn`. Requires the `vector` extension to be installed/allow-listed on the target Postgres server.
+
+**Migrating an existing DuckDB database** (e.g. the one you already built) instead of starting from a fresh JSONL export:
+
+```bash
+python data/export_duckdb_to_jsonl.py --db academic.duckdb --output export.jsonl
+python data/build_postgres.py --input export.jsonl
+```
+
+**Running the full stack locally against Postgres:**
+
+```bash
+docker compose --env-file .env -f deploy/docker-compose.yml -f deploy/docker-compose.postgres.yml up -d --build
+```
+
+This starts a local `postgres` (pgvector image) and `mcp-postgres` service alongside the existing stack, and points `agent`'s `MCP_URL` at `mcp-postgres` instead of `mcp`. Drop the extra `-f` file to go back to the DuckDB-backed stack.
 
 ## What is not included
 
@@ -188,6 +230,8 @@ All configuration is read from `.env`. The full list:
 | `MODEL_NAME` | no | `azure_ai/Mistral-Large-3` | LiteLLM model string for the agent |
 | `EMBEDDING_MODEL` | no | `BAAI/bge-m3` | Embedding model used by the embedding service and `build_duckdb.py` |
 | `DB_PATH` | no | `academic.duckdb` | Path to the DuckDB file inside the container |
+| `POSTGRES_DSN` | no | derived from the vars below | Postgres connection string `mcp-postgres` connects with (e.g. `postgresql://user:pass@host:5432/db`). In local docker-compose it's built automatically from `POSTGRES_DB`/`POSTGRES_USER`/`POSTGRES_PASSWORD` — only set it directly when running `mcp-postgres` outside docker-compose. |
+| `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` | no | `academic` / `academic` / `academic` | Local docker-compose Postgres credentials (used by `deploy/docker-compose.postgres.yml`) |
 | `AUTH_USER` | yes | — | Username for the login page |
 | `AUTH_PASSWORD` | yes | — | Password for the login page |
 | `AUTH_SECRET` | yes | — | Secret used to sign session cookies — use a long random string |
