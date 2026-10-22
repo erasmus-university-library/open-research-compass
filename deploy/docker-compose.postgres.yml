@@ -1,9 +1,0 @@
-services:
-  agent:
-    environment:
-      MCP_URL: http://mcp-postgres:9000/sse
-    ports:
-      - "8000:8000"
-    depends_on:
-      mcp-postgres:
-        condition: service_healthy

@@ -1,6 +1,6 @@
 # Input data format
 
-`build_duckdb.py` reads a JSONL file — one JSON object per line, each representing a publication.
+`build_postgres.py` reads a JSONL file — one JSON object per line, each representing a publication.
 
 ## Required fields
 
@@ -40,7 +40,7 @@ See [`sample_data.jsonl`](sample_data.jsonl) for 12 complete records covering mu
 ## Usage
 
 ```bash
-python build_duckdb.py --input sample_data.jsonl --db academic.duckdb
+python build_postgres.py --input sample_data.jsonl
 ```
 
 Optional flags:
@@ -48,5 +48,5 @@ Optional flags:
 | Flag | Default | Description |
 |---|---|---|
 | `--input` | *(required)* | Path to the JSONL file |
-| `--db` | `academic.duckdb` | Output DuckDB file path |
+| `--dsn` | standard libpq env vars (`PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`) | Postgres connection string |
 | `--model` | `BAAI/bge-m3` | Sentence-transformers model for embeddings |

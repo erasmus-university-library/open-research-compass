@@ -1,8 +1,6 @@
 # Open Research Compass
 
-A multi-service AI agent that lets users query a [Pure](https://pure.eur.nl/) research information system (CRIS) dataset in natural language. Users can identify domain experts, search publications by topic, create author profiles, and run ad-hoc analytics against the underlying database.
-
-The default backend is DuckDB. A Postgres-backed MCP server with an identical tool surface is also available as a parallel migration target — see [Postgres-backed MCP (experimental)](#postgres-backed-mcp-experimental).
+A multi-service AI agent that lets users query a [Pure](https://pure.eur.nl/) research information system (CRIS) dataset in natural language. Users can identify domain experts, search publications by topic, create author profiles, and run ad-hoc analytics against the underlying Postgres database.
 
 ## Architecture
 
@@ -11,7 +9,7 @@ User ──► Frontend (Next.js, :3000)
            └──► Agent API (FastAPI/ADK, :8000)
                   ├── expansion_agent  (LiteLLM → Azure AI Mistral)
                   └── MCP Toolset ──► MCP Server (FastMCP SSE, :9000)
-                                        ├── DuckDB 
+                                        ├── Postgres (pgvector + full-text search)
                                         └── Embedding Service (:8080)
                                               └── BAAI/bge-m3
 ```
@@ -21,8 +19,8 @@ User ──► Frontend (Next.js, :3000)
 | Service | Path | Port | Description |
 |---|---|---|---|
 | `agent` | `services/agent/backend_agent.py` | 8000 | FastAPI + Google ADK root agent, AG-UI protocol |
-| `mcp` | `services/mcp/mcp_server.py` | 9000 | FastMCP SSE server — DuckDB tools exposed to the agent |
-| `mcp-postgres` | `services/mcp-postgres/mcp_server.py` | 9000 (9001 on host) | FastMCP SSE server — Postgres/pgvector tools, same surface as `mcp` (experimental, not wired to the agent by default) |
+| `mcp` | `services/mcp/mcp_server.py` | 9000 | FastMCP SSE server — Postgres/pgvector tools exposed to the agent |
+| `postgres` | — | 5432 | Postgres (`pgvector/pgvector` image) with the `pgvector` extension |
 | `embeddings` | `services/embeddings/embedding_service.py` | 8080 | FastAPI service serving `BAAI/bge-m3` embeddings |
 | `frontend` | `ui/` | 3000 | Next.js chat UI |
 
@@ -40,69 +38,30 @@ The root agent (Mistral via Azure AI) dispatches to five workflows:
 
 ### MCP tools (`services/mcp/mcp_server.py`)
 
-The same 8 tools, with the same names and signatures, are also implemented by `services/mcp-postgres/mcp_server.py` against Postgres — see [Postgres-backed MCP (experimental)](#postgres-backed-mcp-experimental).
-
 | Tool | Description |
 |---|---|
-| `search_hybrid` | Hybrid search: BM25 keyword filter + cosine similarity re-ranking (returns documents) |
-| `get_author_stats` | Rank authors by semantic relevance: BM25 keyword filter + sum of cosine similarity scores across matching papers |
+| `search_hybrid` | Hybrid search: full-text keyword filter (`websearch_to_tsquery`) + cosine similarity re-ranking (returns documents) |
+| `get_author_stats` | Rank authors by semantic relevance: full-text keyword filter + sum of cosine similarity scores across matching papers |
 | `search_authors` | Retrieve all publications for a named author |
-| `most_similar` | Cosine similarity vector search |
+| `most_similar` | Cosine similarity vector search (pgvector) |
 | `get_faculties` | Return all faculty names present in the DB (used to validate `faculty_name` filters) |
 | `get_schema` | Return full DB schema |
-| `summarize_table` | Per-column statistics (SUMMARIZE) |
+| `summarize_table` | Per-column statistics: row count, distinct count, null %, min/max, and (for numeric columns) avg/stddev/quartiles |
 | `execute_query` | Read-only SQL SELECT execution |
 
 ## Database schema
 
-Built by `data/build_duckdb.py` from a JSONL export of the CRIS system.
+Built by `data/build_postgres.py` from a JSONL export of the CRIS system.
 
 | Table | Key columns |
 |---|---|
-| `documents` | `id`, `issued`, `title`, `language`, `type`, `doi`, `abstract` |
+| `documents` | `id`, `issued`, `title`, `language`, `type`, `doi`, `abstract`, generated `search_vector tsvector` |
 | `authors` | `uuid`, `name`, `faculty_name`, `orcid` |
 | `document_authors` | `document_id`, `author_uuid` |
-| `document_embeddings` | `document_id`, `embedding FLOAT[N]` (HNSW index) |
+| `document_embeddings` | `document_id`, `embedding vector(N)` (HNSW index, [`pgvector`](https://github.com/pgvector/pgvector)) |
 
-FTS index on `documents(title, abstract)` via the DuckDB `fts` extension.  
-Vector index via the DuckDB `vss` extension (cosine, HNSW).
-
-## Postgres-backed MCP (experimental)
-
-`services/mcp-postgres/` is a parallel implementation of the MCP server backed by Postgres instead of DuckDB, with the same tool names, signatures, and behavior. It's a migration target — not yet wired into the agent, Helm charts, or AKS deploy by default.
-
-Differences from the DuckDB backend:
-
-| DuckDB | Postgres |
-|---|---|
-| `vss` extension, `FLOAT[N]` columns, HNSW index | [`pgvector`](https://github.com/pgvector/pgvector) extension, `vector(N)` columns, HNSW index |
-| `fts` extension, BM25 ranking (`match_bm25`) | Native `tsvector` generated column + GIN index, ranked via `websearch_to_tsquery` (not true BM25 — ranking order may differ slightly) |
-| `SUMMARIZE` statement | Reimplemented per-column with `count`/`count(distinct)`/`min`/`max`/`avg`/`stddev`/`percentile_cont` |
-| Embedded, single-file database | Real Postgres server — needs a running instance and connection string |
-
-**Building the Postgres database:**
-
-```bash
-pip install -r data/requirements.txt
-python data/build_postgres.py --input data/sample_data.jsonl
-```
-
-Connection info is read from standard libpq env vars (`PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`) or pass `--dsn`. Requires the `vector` extension to be installed/allow-listed on the target Postgres server.
-
-**Migrating an existing DuckDB database** (e.g. the one you already built) instead of starting from a fresh JSONL export:
-
-```bash
-python data/export_duckdb_to_jsonl.py --db academic.duckdb --output export.jsonl
-python data/build_postgres.py --input export.jsonl
-```
-
-**Running the full stack locally against Postgres:**
-
-```bash
-docker compose --env-file .env -f deploy/docker-compose.yml -f deploy/docker-compose.postgres.yml up -d --build
-```
-
-This starts a local `postgres` (pgvector image) and `mcp-postgres` service alongside the existing stack, and points `agent`'s `MCP_URL` at `mcp-postgres` instead of `mcp`. Drop the extra `-f` file to go back to the DuckDB-backed stack.
+Full-text search via a generated `tsvector` column + GIN index on `documents(title, abstract)`, queried with `websearch_to_tsquery`.  
+Vector search via `pgvector`'s HNSW index (cosine distance).
 
 ## What is not included
 
@@ -110,7 +69,7 @@ This starts a local `postgres` (pgvector image) and `mcp-postgres` service along
 |---|---|
 | **Source data** | The publication and author data comes from [Pure](https://pure.eur.nl/), the Erasmus University research information system. The actual export is not part of this repository. See [Data](#data) below for the expected format and a sample dataset you can use to get started. |
 | **Credentials** | No API keys, `.env` files, or Azure/cloud credentials are committed. Copy `.env.example` to `.env` and fill in your own values before running. |
-| **Embeddings / pre-built database** | `academic.duckdb` is not committed (it is generated from your own data export). You must build it yourself with `build_duckdb.py`. |
+| **Pre-built database** | The Postgres database is not shipped with this repo. `docker compose` starts an empty Postgres instance; you populate it yourself with `build_postgres.py`. |
 
 ## Data
 
@@ -118,7 +77,14 @@ The database is built from a [Pure](https://pure.eur.nl/) research-information-s
 
 To use this project you need to supply your own data in the expected JSONL format. See [data/DATA_FORMAT.md](data/DATA_FORMAT.md) for the full field reference and a minimal example, and [data/sample_data.jsonl](data/sample_data.jsonl) for 12 synthetic records you can use to verify the setup end-to-end before connecting real data.
 
-If you are working with a Pure instance, export your publications via the Pure API or reporting module, transform the records to the JSONL schema described in DATA_FORMAT.md, and then run `build_duckdb.py` as described below.
+If you are working with a Pure instance, export your publications via the Pure API or reporting module, transform the records to the JSONL schema described in DATA_FORMAT.md, and then run `build_postgres.py` as described below.
+
+**Migrating from an older DuckDB-based export:** if you have an `academic.duckdb` file from a previous version of this project, convert it back to JSONL first:
+
+```bash
+python data/export_duckdb_to_jsonl.py --db academic.duckdb --output export.jsonl
+python data/build_postgres.py --input export.jsonl
+```
 
 ## Local setup — step by step
 
@@ -179,16 +145,23 @@ The model must support tool/function calling.
 
 ### Step 3 — Build the database
 
-The database is not included. You need to build it from your own data, or use the provided sample to test first.
+The database is not included. You need to build it from your own data, or use the provided sample to test first. Either way, Postgres needs to be running first:
+
+```bash
+docker compose -f deploy/docker-compose.yml --env-file .env up -d postgres
+```
+
+This starts Postgres with the `pgvector` extension available (the `vector` extension itself is created automatically by `build_postgres.py`).
 
 **Option A: use the sample data (quickest way to verify everything works)**
 
 ```bash
 pip install -r data/requirements.txt
-python data/build_duckdb.py --input data/sample_data.jsonl --db academic.duckdb
+PGHOST=localhost PGPORT=5432 PGDATABASE=academic PGUSER=academic PGPASSWORD=academic \
+  python data/build_postgres.py --input data/sample_data.jsonl
 ```
 
-This creates `academic.duckdb` in the project root using 12 synthetic publications. The embedding step downloads a ~570 MB model (`BAAI/bge-m3`) on first run and takes a few minutes.
+(These connection values match the compose defaults — override them consistently if you changed `POSTGRES_DB`/`POSTGRES_USER`/`POSTGRES_PASSWORD` in `.env`.) The embedding step downloads a ~570 MB model (`BAAI/bge-m3`) on first run and takes a few minutes.
 
 **Option B: use your own Pure export**
 
@@ -196,12 +169,11 @@ Export your publications from [Pure](https://pure.eur.nl/) (via the API or repor
 
 ```bash
 pip install -r data/requirements.txt
-python data/build_duckdb.py --input your_export.jsonl --db academic.duckdb
+PGHOST=localhost PGPORT=5432 PGDATABASE=academic PGUSER=academic PGPASSWORD=academic \
+  python data/build_postgres.py --input your_export.jsonl
 ```
 
-When it finishes you should see `academic.duckdb` in the project root.
-
-> **Adding new records later:** re-run the script with a JSONL file containing only the new records. The search indexes are rebuilt automatically. Do not re-submit records already in the database since there is no deduplication and you will get duplicates. If in doubt, delete `academic.duckdb` and rebuild from scratch.
+> **Adding new records later:** re-run the script with a JSONL file containing only the new records. The search and vector indexes are rebuilt automatically. Do not re-submit records already in the database since there is no deduplication and you will get duplicates. If in doubt, drop the Postgres volume (`docker compose -f deploy/docker-compose.yml down -v`) and rebuild from scratch.
 
 ---
 
@@ -211,7 +183,7 @@ When it finishes you should see `academic.duckdb` in the project root.
 docker-compose -f deploy/docker-compose.yml --env-file .env up --build
 ```
 
-Docker will build the four service images and start them in order. The first build takes several minutes. On subsequent runs it is much faster.
+Docker will build and start Postgres plus the four application services. The first build takes several minutes. On subsequent runs it is much faster.
 
 The embeddings service loads the model on first start. Allow around 2 minutes before the app is fully ready.
 
@@ -228,10 +200,9 @@ All configuration is read from `.env`. The full list:
 | `AZURE_AI_API_KEY` | if using Azure AI | — | Azure AI API key |
 | `AZURE_AI_API_BASE` | if using Azure AI | — | Azure AI endpoint URL |
 | `MODEL_NAME` | no | `azure_ai/Mistral-Large-3` | LiteLLM model string for the agent |
-| `EMBEDDING_MODEL` | no | `BAAI/bge-m3` | Embedding model used by the embedding service and `build_duckdb.py` |
-| `DB_PATH` | no | `academic.duckdb` | Path to the DuckDB file inside the container |
-| `POSTGRES_DSN` | no | derived from the vars below | Postgres connection string `mcp-postgres` connects with (e.g. `postgresql://user:pass@host:5432/db`). In local docker-compose it's built automatically from `POSTGRES_DB`/`POSTGRES_USER`/`POSTGRES_PASSWORD` — only set it directly when running `mcp-postgres` outside docker-compose. |
-| `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` | no | `academic` / `academic` / `academic` | Local docker-compose Postgres credentials (used by `deploy/docker-compose.postgres.yml`) |
+| `EMBEDDING_MODEL` | no | `BAAI/bge-m3` | Embedding model used by the embedding service and `build_postgres.py` |
+| `POSTGRES_DSN` | no | derived from the vars below | Postgres connection string `mcp` connects with (e.g. `postgresql://user:pass@host:5432/db`). In local docker-compose it's built automatically from `POSTGRES_DB`/`POSTGRES_USER`/`POSTGRES_PASSWORD` — only set it directly when running `mcp` outside docker-compose. |
+| `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` | no | `academic` / `academic` / `academic` | Postgres credentials used by both the `postgres` service and `mcp`'s connection string |
 | `AUTH_USER` | yes | — | Username for the login page |
 | `AUTH_PASSWORD` | yes | — | Password for the login page |
 | `AUTH_SECRET` | yes | — | Secret used to sign session cookies — use a long random string |
@@ -239,6 +210,8 @@ All configuration is read from `.env`. The full list:
 ## Kubernetes / AKS deployment
 
 See [deploy/helm/README.md](deploy/helm/README.md) for the full Helm chart reference and the `deploy-aks.sh` one-shot provisioning script.
+
+> **Note:** this branch has not updated the Helm chart or AKS scripts for the Postgres backend — they still configure the `mcp` container with the old DuckDB environment variables and PVC, which the Postgres-based `mcp_server.py` doesn't use. Deploying to AKS as-is will not work until the chart is updated to provision/point at a Postgres instance and pass `POSTGRES_DSN`. This is a known follow-up, not addressed here.
 
 Quick start:
 
