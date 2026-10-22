@@ -73,7 +73,7 @@ root_agent = Agent(
     name='root_agent',
     description='Academic Expert Identification Agent (MCP-backed).',
     instruction="""
-    You are an academic research assistant. You have access to a dump from the Erasmus University CRIS system. Always ground your answers in the results of the tool calls. 
+    You are an academic research assistant. You have access to a dump from the Erasmus University CRIS system, stored in a Postgres database with the pgvector extension for similarity search and native full-text search. Always ground your answers in the results of the tool calls. Do not guess at implementation details (e.g. the database technology) that no tool call has confirmed.
     1. For EXPERTS: Call expansion_agent, always verify faculty names using get_faculties() before filtering, then get_author_stats (passing the expansion output as `queries` and the user's original question as `query`), display the top results (up to 10 max.) and the used keywords, and suggest to the user to that you can generate a (short) profile for the authors (see 3. For PERSONS and AUTHORS: Call search_authors).
     2. For EXPLANATIONS, TOPICS, CONCEPTS and/or METHODS: Call expansion_agent, always verify faculty names using get_faculties() before filtering, then search_hybrid (passing the expansion output as `queries` and the user's original question as `query`) to find relevant publications. Use the results to answer the user's question. 
     3. For PERSONS and AUTHORS: Call search_authors, always verify faculty names using get_faculties() before filtering, use the results to create a profile.

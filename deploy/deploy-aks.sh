@@ -12,11 +12,10 @@ LOCATION="westeurope"
 ACR_NAME="duckagentacr"          # globally unique, lowercase, 5-50 chars
 AKS_NAME="duck-agent-aks"
 STORAGE_ACCOUNT="duckagentsa"    # globally unique, lowercase, 3-24 chars
-FILE_SHARE_DUCKDB="duckdb-data"
 FILE_SHARE_MODELS="model-cache"
-DUCKDB_FILE="./academic.duckdb"
 HELM_RELEASE="duck-agent"
 HELM_NAMESPACE="duck-agent"
+DATA_JSONL="./data/sample_data.jsonl"   # JSONL file to seed Postgres from
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -28,6 +27,7 @@ require az
 require docker
 require helm
 require kubectl
+require python3
 
 # ---------------------------------------------------------------------------
 # 0. Secrets
@@ -44,6 +44,11 @@ fi
 
 if [[ -z "${AZURE_AI_API_BASE:-}" ]]; then
   read -rsp "Enter AZURE_AI_API_BASE: " AZURE_AI_API_BASE
+  echo
+fi
+
+if [[ -z "${POSTGRES_PASSWORD:-}" ]]; then
+  read -rsp "Enter POSTGRES_PASSWORD (for the in-cluster Postgres instance): " POSTGRES_PASSWORD
   echo
 fi
 
@@ -79,16 +84,16 @@ docker login "$ACR_SERVER" \
   --password "$ACR_PASSWORD"
 
 log "Building and pushing images"
-docker build --file services/embeddings/Dockerfile --tag "${ACR_SERVER}/embeddings:latest" .
+docker build --platform linux/amd64 --file services/embeddings/Dockerfile --tag "${ACR_SERVER}/embeddings:latest" .
 docker push "${ACR_SERVER}/embeddings:latest"
 
-docker build --file services/mcp/Dockerfile --tag "${ACR_SERVER}/mcp:latest" .
+docker build --platform linux/amd64 --file services/mcp/Dockerfile --tag "${ACR_SERVER}/mcp:latest" .
 docker push "${ACR_SERVER}/mcp:latest"
 
-docker build --file services/agent/Dockerfile --tag "${ACR_SERVER}/agent:latest" .
+docker build --platform linux/amd64 --file services/agent/Dockerfile --tag "${ACR_SERVER}/agent:latest" .
 docker push "${ACR_SERVER}/agent:latest"
 
-docker build --file ui/Dockerfile --tag "${ACR_SERVER}/frontend:latest" ui/
+docker build --platform linux/amd64 --file ui/Dockerfile --tag "${ACR_SERVER}/frontend:latest" ui/
 docker push "${ACR_SERVER}/frontend:latest"
 
 # ---------------------------------------------------------------------------
@@ -127,23 +132,9 @@ STORAGE_KEY=$(az storage account keys list \
   --query "[0].value" \
   --output tsv)
 
-log "Creating file shares"
-az storage share create \
-  --name "$FILE_SHARE_DUCKDB" \
-  --account-name "$STORAGE_ACCOUNT" \
-  --account-key "$STORAGE_KEY" \
-  --output none
-
+log "Creating file share for the embedding model cache"
 az storage share create \
   --name "$FILE_SHARE_MODELS" \
-  --account-name "$STORAGE_ACCOUNT" \
-  --account-key "$STORAGE_KEY" \
-  --output none
-
-log "Uploading academic.duckdb"
-az storage file upload \
-  --share-name "$FILE_SHARE_DUCKDB" \
-  --source "$DUCKDB_FILE" \
   --account-name "$STORAGE_ACCOUNT" \
   --account-key "$STORAGE_KEY" \
   --output none
@@ -160,8 +151,27 @@ helm upgrade --install "$HELM_RELEASE" ./deploy/helm/duck-agent \
   --set azureAiApiBase="$AZURE_AI_API_BASE" \
   --set storage.accountName="$STORAGE_ACCOUNT" \
   --set storage.accountKey="$STORAGE_KEY" \
+  --set postgres.password="$POSTGRES_PASSWORD" \
   --wait \
   --timeout 10m
+
+# ---------------------------------------------------------------------------
+# 6. Seed the database
+# ---------------------------------------------------------------------------
+log "Seeding Postgres from $DATA_JSONL"
+pip install -q -r data/requirements.txt
+
+kubectl port-forward svc/postgres 5432:5432 --namespace "$HELM_NAMESPACE" &
+PORT_FORWARD_PID=$!
+trap 'kill "$PORT_FORWARD_PID" 2>/dev/null || true' EXIT
+
+sleep 5 # let the port-forward connection establish
+
+PGHOST=localhost PGPORT=5432 PGDATABASE=academic PGUSER=academic PGPASSWORD="$POSTGRES_PASSWORD" \
+  python3 data/build_postgres.py --input "$DATA_JSONL"
+
+kill "$PORT_FORWARD_PID" 2>/dev/null || true
+trap - EXIT
 
 # ---------------------------------------------------------------------------
 # Done

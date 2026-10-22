@@ -18,12 +18,27 @@ auth:
 storage:
   accountName: ""     # --set storage.accountName=<name>
   accountKey: ""      # --set storage.accountKey=<key>
-  duckdb:
-    shareName: duckdb-data
-    size: 5Gi
   modelCache:
     shareName: model-cache
     size: 10Gi
+
+postgres:
+  image:
+    repository: pgvector/pgvector
+    tag: pg16
+  port: 5432
+  db: academic
+  user: academic
+  password: ""        # --set postgres.password=<password>
+  storage:
+    size: 10Gi
+  resources:
+    requests:
+      cpu: "500m"
+      memory: 1Gi
+    limits:
+      cpu: "1"
+      memory: 2Gi
 
 # ---------------------------------------------------------------------------
 # Service configuration

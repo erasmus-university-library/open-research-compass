@@ -91,7 +91,7 @@ log "Logging into ACR"
 az acr login --name "$ACR_NAME"
 
 log "Building $IMAGE"
-docker build --file "$DOCKERFILE" --tag "$IMAGE" "$BUILD_CONTEXT"
+docker build --platform linux/amd64 --file "$DOCKERFILE" --tag "$IMAGE" "$BUILD_CONTEXT"
 
 log "Pushing $IMAGE"
 docker push "$IMAGE"

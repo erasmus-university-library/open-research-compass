@@ -32,9 +32,10 @@ helm upgrade --install duck-agent ./helm/duck-agent \
   --set image.registry=<acr-name>.azurecr.io \
   --set azureAiApiKey=<your-azure-ai-api-key> \
   --set azureAiApiBase=<your-azure-ai-endpoint> \
-  --set azModel=azure_ai/Mistral-Large-3 \
+  --set modelName=azure_ai/Mistral-Large-3 \
   --set storage.accountName=<storage-account-name> \
   --set storage.accountKey=<storage-account-key> \
+  --set postgres.password=<postgres-password> \
   --wait \
   --timeout 10m
 ```
@@ -50,9 +51,10 @@ All values live in [duck-agent/values.yaml](duck-agent/values.yaml). The four va
 | `image.registry` | Yes | Container registry hostname, e.g. `duckagentacr.azurecr.io` |
 | `azureAiApiKey` | Yes | Azure AI API key |
 | `azureAiApiBase` | Yes | Azure AI endpoint URL, e.g. `https://your-endpoint.services.ai.azure.com/models` |
-| `azModel` | Yes | Model identifier, e.g. `azure_ai/Mistral-Large-3` |
-| `storage.accountName` | Yes | Azure Storage account name |
+| `modelName` | No (has a default) | Model identifier, e.g. `azure_ai/Mistral-Large-3` |
+| `storage.accountName` | Yes | Azure Storage account name (used for the model-cache share) |
 | `storage.accountKey` | Yes | Azure Storage account key (used to mount Azure Files shares) |
+| `postgres.password` | Yes | Password for the in-cluster Postgres instance |
 
 The remaining values have sensible defaults but can be overridden:
 
@@ -78,9 +80,12 @@ The remaining values have sensible defaults but can be overridden:
 | `embeddings.replicas` | `1` | Keep at 1 — the model is loaded into memory per replica |
 | `embeddings.resources.requests.cpu` | `2` | |
 | `embeddings.resources.requests.memory` | `4Gi` | |
-| `mcp.replicas` | `1` | DuckDB is a single-file database; scale only if using read-only queries |
+| `mcp.replicas` | `1` | Stateless MCP server — safe to scale horizontally once `postgres` is reachable |
 | `mcp.resources.requests.cpu` | `1` | |
 | `mcp.resources.requests.memory` | `2Gi` | |
+| `postgres.resources.requests.cpu` | `1` | Single-instance Postgres — not scaled horizontally |
+| `postgres.resources.requests.memory` | `2Gi` | |
+| `postgres.storage.size` | `10Gi` | PVC size for the Postgres data directory |
 | `agent.replicas` | `1` | Stateless — safe to scale horizontally |
 | `agent.resources.requests.cpu` | `1` | |
 | `agent.resources.requests.memory` | `2Gi` | |
@@ -90,12 +95,14 @@ The remaining values have sensible defaults but can be overridden:
 
 ### Storage
 
-The chart uses static Azure Files PersistentVolumes. Both shares must exist in the storage account before installing.
+Two different storage mechanisms are used:
+
+- **Postgres data** (`postgres.storage.size`, default `10Gi`) is a plain, dynamically-provisioned `PersistentVolumeClaim` using the cluster's default StorageClass (Azure Disk / `managed-csi` on AKS). No pre-creation needed — Postgres needs real block storage, not file-share storage.
+- **Embedding model cache** still uses a static Azure Files PersistentVolume. The share must exist in the storage account before installing.
 
 | Value | Default | Description |
 |---|---|---|
-| `storage.duckdb.shareName` | `duckdb-data` | Azure Files share containing `academic.duckdb` |
-| `storage.duckdb.size` | `5Gi` | PVC size request |
+| `postgres.storage.size` | `10Gi` | PVC size for the Postgres data directory |
 | `storage.modelCache.shareName` | `model-cache` | Azure Files share for the BAAI/bge-m3 model cache |
 | `storage.modelCache.size` | `10Gi` | PVC size request |
 
@@ -153,7 +160,7 @@ helm rollback duck-agent <revision> -n duck-agent
 helm uninstall duck-agent -n duck-agent
 ```
 
-This removes all Kubernetes resources managed by the chart. The PersistentVolumes use `reclaimPolicy: Retain`, so the underlying Azure Files data (DuckDB file and model cache) is **not** deleted. To also delete the Azure infrastructure:
+This removes all Kubernetes resources managed by the chart, including the Postgres PVC (and therefore its data). The model-cache PersistentVolume uses `reclaimPolicy: Retain`, so the underlying Azure Files data is **not** deleted by this. To also delete the Azure infrastructure:
 
 ```bash
 az group delete --name duck-agent-rg --yes
@@ -164,21 +171,23 @@ az group delete --name duck-agent-rg --yes
 Services start in dependency order enforced by init containers:
 
 ```
-embeddings (ready)
-  └─► mcp (ready)
-        └─► agent (ready)
-              └─► frontend
+postgres (ready) ─┐
+embeddings (ready) ┴─► mcp (ready)
+                          └─► agent (ready)
+                                └─► frontend
 ```
 
 Each service's init container polls its upstream over the cluster-internal DNS name before the main container starts. This mirrors the Docker Compose `depends_on` / healthcheck behaviour.
 
 ## Secrets
 
-Two Kubernetes Secrets are created by the chart:
+Four Kubernetes Secrets are created by the chart:
 
 | Secret | Key | Source |
 |---|---|---|
 | `azure-ai-secret` | `api_key`, `api_base` | `--set azureAiApiKey=...`, `--set azureAiApiBase=...` |
+| `auth-secret` | `auth_user`, `auth_password`, `auth_secret` | `--set auth.user/password/secret=...` |
+| `postgres-secret` | `postgres_db`, `postgres_user`, `postgres_password`, `postgres_dsn` | `--set postgres.db/user/password=...` (`postgres_dsn` is composed from the other three) |
 | `azure-files-secret` | `azurestorageaccountname`, `azurestorageaccountkey` | `--set storage.accountName/Key=...` |
 
 These values are base64-encoded by Helm at install time and never written to `values.yaml`.
@@ -189,7 +198,8 @@ The deploy script performs these steps in order:
 
 1. Creates the resource group, ACR, and pushes all four images
 2. Creates an AKS cluster (`Standard_D4s_v3` × 2 nodes) with `--attach-acr` so pods can pull images without image pull secrets
-3. Creates an Azure Storage account with two file shares and uploads `academic.duckdb`
-4. Runs `helm upgrade --install` with the required `--set` values
+3. Creates an Azure Storage account with a file share for the embedding model cache (Postgres itself runs in-cluster with a dynamically-provisioned disk — no Azure Files share needed for it)
+4. Runs `helm upgrade --install` with the required `--set` values, including a Postgres password
+5. Seeds the database: port-forwards to the in-cluster `postgres` service and runs `data/build_postgres.py` against it
 
-Edit the variables at the top of the script to change resource names or location before running.
+Edit the variables at the top of the script to change resource names, location, or which JSONL file to seed from before running.
