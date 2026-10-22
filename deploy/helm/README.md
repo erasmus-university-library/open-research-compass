@@ -197,7 +197,7 @@ These values are base64-encoded by Helm at install time and never written to `va
 The deploy script performs these steps in order:
 
 1. Creates the resource group, ACR, and pushes all four images
-2. Creates an AKS cluster (`Standard_D4s_v3` × 2 nodes) with `--attach-acr` so pods can pull images without image pull secrets
+2. Creates an AKS cluster (`Standard_B4ms` x 2 nodes) with `--attach-acr` so pods can pull images without image pull secrets
 3. Creates an Azure Storage account with a file share for the embedding model cache (Postgres itself runs in-cluster with a dynamically-provisioned disk — no Azure Files share needed for it)
 4. Runs `helm upgrade --install` with the required `--set` values, including a Postgres password
 5. Seeds the database: port-forwards to the in-cluster `postgres` service and runs `data/build_postgres.py` against it

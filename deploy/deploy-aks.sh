@@ -104,7 +104,7 @@ az aks create \
   --name "$AKS_NAME" \
   --resource-group "$RESOURCE_GROUP" \
   --node-count 2 \
-  --node-vm-size Standard_D4s_v3 \
+  --node-vm-size Standard_B4ms \
   --attach-acr "$ACR_NAME" \
   --generate-ssh-keys \
   --output none
