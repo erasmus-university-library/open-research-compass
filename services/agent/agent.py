@@ -32,11 +32,13 @@ class CachedMcpToolset(McpToolset):
 expansion_agent = LlmAgent(
     model=MODEL,
     name='expansion_agent',
-    instruction="""Analyze the user's question and output a search string that can be used in a DUCKDB FTS query like:
+    instruction="""Analyze the user's question and output a full-text search query string
+    for the `queries` argument of the search_hybrid and get_author_stats tools, e.g.:
 
-    fts_main_documents.match_bm25(d.id, 'query_string')  
+    "machine learning" OR "deep learning" OR neural OR AI
 
-    The goal is to maximize recall in an academic DUCKDB FTS search system.
+    The goal is to maximize recall in an academic full-text search system: quote
+    multi-word phrases, leave single terms bare, and OR-join all of them.
 
     Include
         * core concepts
@@ -44,17 +46,15 @@ expansion_agent = LlmAgent(
         * related terminology
         * historical or disciplinary variants
         * abbreviations and expanded forms
-        
-    
+
+
     Prefer concise noun phrases over full sentences.
-    Avoid overlap between phrases. 
+    Avoid overlap between phrases.
     Avoid stopword-heavy phrases.
-    Be consise, do not generate unnecessary phrases. 
+    Be concise, do not generate unnecessary phrases.
     Do not explain your reasoning.
 
     GENERATE MAXIMUM 20 PHRASES.
-    
-
 """
 )
 

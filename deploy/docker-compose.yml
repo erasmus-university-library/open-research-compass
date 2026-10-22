@@ -1,5 +1,22 @@
 services:
 
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-academic}
+      POSTGRES_USER: ${POSTGRES_USER:-academic}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-academic}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-academic} -d ${POSTGRES_DB:-academic}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
   embeddings:
     build:
       context: ..
@@ -26,6 +43,29 @@ services:
       - ../academic.duckdb:/data/academic.duckdb
     depends_on:
       embeddings:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('localhost', 9000), 2).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  mcp-postgres:
+    build:
+      context: ..
+      dockerfile: services/mcp-postgres/Dockerfile
+    command: ["python", "mcp_server.py"]
+    environment:
+      POSTGRES_DSN: postgresql://${POSTGRES_USER:-academic}:${POSTGRES_PASSWORD:-academic}@postgres:5432/${POSTGRES_DB:-academic}
+      EMBEDDING_SERVICE_URL: http://embeddings:8080
+      MCP_PORT: "9000"
+    ports:
+      - "9001:9000"
+    depends_on:
+      embeddings:
+        condition: service_healthy
+      postgres:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import socket; socket.create_connection(('localhost', 9000), 2).close()"]
@@ -70,3 +110,4 @@ services:
 
 volumes:
   model_cache:
+  postgres_data:
