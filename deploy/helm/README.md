@@ -176,7 +176,7 @@ Notes:
 - `auth.baseUrl` must be the externally visible URL (Entra requires HTTPS for anything but localhost, so put TLS in front of the frontend LoadBalancer and point DNS at it). It must match the Reply URL exactly.
 - The assertion signature is verified with `saml.idpCert`. Entra certificates expire (default 3 years): add a notification email in Entra, and when you rotate, update `saml.idpCert` and `helm upgrade`.
 - Failed logins redirect to `/login?error=...`; the reason is logged by the frontend pod (`kubectl logs deploy/frontend -n duck-agent`).
-- For local testing without Entra, `docker compose --profile local-idp up keycloak` starts an Entra-like IdP (realm in `deploy/keycloak/`); see `.env.example` for the matching settings.
+- For local testing without Entra, `deploy/docker-compose.yml` has an optional `keycloak` service (`--profile local-idp`) that expects a realm export at `deploy/keycloak/entra-sim-realm.json`. That file is not committed (it holds a throwaway signing key); point the `SAML_*` values in `.env` at whatever IdP you use.
 
 ## Updating after a code change
 
