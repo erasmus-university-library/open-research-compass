@@ -178,6 +178,35 @@ Notes:
 - Failed logins redirect to `/login?error=...`; the reason is logged by the frontend pod (`kubectl logs deploy/frontend -n duck-agent`).
 - For local testing without Entra, `deploy/docker-compose.yml` has an optional `keycloak` service (`--profile local-idp`) that expects a realm export at `deploy/keycloak/entra-sim-realm.json`. That file is not committed (it holds a throwaway signing key); point the `SAML_*` values in `.env` at whatever IdP you use.
 
+## Pure sync (CronJob)
+
+An optional CronJob (`sync`) keeps Postgres in step with the Pure API. It is off by default; `deploy-aks.sh` turns it on when `PURE_API_KEY` is set (in `.env` or the environment), and then starts the first run immediately instead of seeding from JSONL.
+
+| Value | Default | Description |
+|---|---|---|
+| `sync.enabled` | `false` | Create the CronJob and `pure-secret` |
+| `sync.pureApiKey` | — | Pure API key (required when enabled; stored in the `pure-secret` Secret) |
+| `sync.pureUrl` | `https://pure.eur.nl/ws/api` | Pure API base URL |
+| `sync.schedule` | `0 3 * * *` | Cron schedule (UTC on AKS) |
+| `sync.embedMaxPerRun` | `500` | Cap on documents embedded per run (`0` = all pending); the rest carries over |
+| `sync.embedBatch` | `4` | Documents per embeddings request (keep small: the CPU pod also serves live search) |
+| `sync.embedMaxChars` | `8000` | Truncate very long abstracts before embedding (`0` = no limit) |
+| `sync.initialLookbackDays` | `30` | Used once, if the DB already has data but no sync watermark |
+
+Behaviour per run:
+
+- **DB empty / first run:** full load of all research outputs (resumable from a stored offset if the job dies), then embeddings.
+- **Otherwise:** only outputs modified since the stored watermark (with a 1 h overlap), then embeddings for anything missing.
+- Runs never overlap (`concurrencyPolicy: Forbid` plus a Postgres advisory lock); state lives in the `sync_state` table.
+- Records deleted or withdrawn in Pure are **not** removed from Postgres.
+
+```bash
+kubectl create job sync-manual --from=cronjob/sync -n duck-agent   # run now
+kubectl logs -f job/sync-manual -n duck-agent
+```
+
+To redo a full load, run `python sync.py --force-full` in a one-off job. Embedding the full dataset on the CPU `embeddings` pod takes hours; the job resumes on the next run if interrupted.
+
 ## Updating after a code change
 
 Rebuild and push the changed image, then upgrade the release. Use a versioned tag rather than `latest` in production to make rollbacks reliable.

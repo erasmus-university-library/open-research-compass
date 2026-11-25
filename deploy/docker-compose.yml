@@ -51,6 +51,27 @@ services:
       retries: 5
       start_period: 30s
 
+  # Keeps Postgres in sync with Pure: full load if the DB is empty, then only new/changed
+  # records on the cron schedule. Opt-in:  docker compose --profile sync up -d
+  sync:
+    build:
+      context: ..
+      dockerfile: services/sync/Dockerfile
+    profiles: ["sync"]
+    command: ["python", "sync.py", "--schedule", "${SYNC_SCHEDULE:-0 3 * * *}", "--run-now"]
+    environment:
+      POSTGRES_DSN: postgresql://${POSTGRES_USER:-academic}:${POSTGRES_PASSWORD:-academic}@postgres:5432/${POSTGRES_DB:-academic}
+      EMBEDDING_SERVICE_URL: http://embeddings:8080
+      PURE_URL: ${PURE_URL:-https://pure.eur.nl/ws/api}
+      PURE_API_KEY: ${PURE_API_KEY:-}
+      SYNC_EMBED_MAX_PER_RUN: ${SYNC_EMBED_MAX_PER_RUN:-0}
+    restart: unless-stopped
+    depends_on:
+      embeddings:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
   agent:
     build:
       context: ..
@@ -78,9 +99,9 @@ services:
       AGENT_URL: http://agent:8000/
       AUTH_SECRET: ${AUTH_SECRET}
       APP_BASE_URL: ${APP_BASE_URL:-http://localhost:3000}
-      SAML_ENTRY_POINT: ${SAML_ENTRY_POINT:?set SAML_ENTRY_POINT in .env}
-      SAML_IDP_ISSUER: ${SAML_IDP_ISSUER:?set SAML_IDP_ISSUER in .env}
-      SAML_IDP_CERT: ${SAML_IDP_CERT:?set SAML_IDP_CERT in .env}
+      SAML_ENTRY_POINT: ${SAML_ENTRY_POINT:-}
+      SAML_IDP_ISSUER: ${SAML_IDP_ISSUER:-}
+      SAML_IDP_CERT: ${SAML_IDP_CERT:-}
       SAML_SP_ENTITY_ID: ${SAML_SP_ENTITY_ID:-${APP_BASE_URL:-http://localhost:3000}}
       SAML_TENANT_ID: ${SAML_TENANT_ID:-}
       SAML_ALLOWED_GROUPS: ${SAML_ALLOWED_GROUPS:-}

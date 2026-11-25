@@ -1,0 +1,4 @@
+psycopg[binary]==3.2.3
+pgvector==0.5.1
+requests==2.32.5
+croniter==5.0.1

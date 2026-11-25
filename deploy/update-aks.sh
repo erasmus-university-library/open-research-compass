@@ -13,7 +13,7 @@ RESOURCE_GROUP="duck-agent-rg"
 HELM_RELEASE="duck-agent"
 HELM_NAMESPACE="duck-agent"
 
-SERVICES=(embeddings mcp agent frontend)
+SERVICES=(embeddings mcp agent frontend sync)
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -80,6 +80,7 @@ case "$SERVICE" in
   mcp)        DOCKERFILE="services/mcp/Dockerfile";        BUILD_CONTEXT=".";   TIMEOUT="5m"  ;;
   agent)      DOCKERFILE="services/agent/Dockerfile";      BUILD_CONTEXT=".";   TIMEOUT="5m"  ;;
   frontend)   DOCKERFILE="ui/Dockerfile";                  BUILD_CONTEXT="ui/"; TIMEOUT="5m"  ;;
+  sync)       DOCKERFILE="services/sync/Dockerfile";       BUILD_CONTEXT=".";   TIMEOUT="5m"  ;;
 esac
 
 # ---------------------------------------------------------------------------
@@ -132,9 +133,12 @@ helm upgrade "$HELM_RELEASE" ./deploy/helm/duck-agent \
   ${AUTH_SECRET:+--set "auth.secret=${AUTH_SECRET}"} \
   --set "embeddings.port=8080"
 
-kubectl rollout status deployment/"$SERVICE" \
-  --namespace "$HELM_NAMESPACE" \
-  --timeout "$TIMEOUT"
+# sync is a CronJob: the new image is used by the next scheduled run, nothing to roll out
+if [[ "$SERVICE" != "sync" ]]; then
+  kubectl rollout status deployment/"$SERVICE" \
+    --namespace "$HELM_NAMESPACE" \
+    --timeout "$TIMEOUT"
+fi
 
 # ---------------------------------------------------------------------------
 # Done

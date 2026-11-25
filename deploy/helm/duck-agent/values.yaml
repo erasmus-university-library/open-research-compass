@@ -98,6 +98,29 @@ agent:
       cpu: "1"
       memory: 2Gi
 
+# Keeps Postgres in sync with the Pure API: full load when the database is empty,
+# otherwise only records modified since the last run. Off unless enabled.
+sync:
+  enabled: false
+  pureApiKey: ""      # --set sync.pureApiKey=<key>  (required when enabled)
+  pureUrl: "https://pure.eur.nl/ws/api"
+  schedule: "0 3 * * *"   # cron, in the cluster's timezone (UTC on AKS)
+  backoffLimit: 2
+  embedMaxPerRun: 500     # cap per run; the CPU embeddings pod is slow and also serves live search (0 = no cap)
+  embedBatch: 4           # documents per embeddings request (keep small on the CPU pod)
+  embedMaxChars: 8000     # truncate very long abstracts before embedding (0 = no limit)
+  initialLookbackDays: 30 # first incremental run against a non-empty DB with no watermark
+  image:
+    repository: sync
+    tag: latest
+  resources:
+    requests:
+      cpu: "250m"
+      memory: 1Gi
+    limits:
+      cpu: "1"
+      memory: 2Gi
+
 frontend:
   image:
     repository: frontend

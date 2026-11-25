@@ -5,13 +5,16 @@ A multi-service AI agent that lets users query a [Pure](https://pure.eur.nl/) re
 ## Architecture
 
 ```
-User ──► Frontend (Next.js, :3000)
+User ──► Frontend (Next.js, :3000; SAML sign-in via Microsoft Entra ID)
            └──► Agent API (FastAPI/ADK, :8000)
                   ├── expansion_agent  (LiteLLM → Azure AI Mistral)
                   └── MCP Toolset ──► MCP Server (FastMCP SSE, :9000)
                                         ├── Postgres (pgvector + full-text search)
                                         └── Embedding Service (:8080)
                                               └── BAAI/bge-m3
+
+Pure API ──► Sync job (cron) ──► Postgres        keeps the database current; embeds new records
+                  └──────────► Embedding Service
 ```
 
 ### Services
@@ -23,6 +26,7 @@ User ──► Frontend (Next.js, :3000)
 | `postgres` | — | 5432 | Postgres (`pgvector/pgvector` image) with the `pgvector` extension |
 | `embeddings` | `services/embeddings/embedding_service.py` | 8080 | FastAPI service serving `BAAI/bge-m3` embeddings |
 | `frontend` | `ui/` | 3000 | Next.js chat UI |
+| `sync` | `services/sync/` | — | Cron job: builds the database from the Pure API when it is empty, then adds new/changed records and their embeddings on a schedule |
 
 ### Agent logic (`services/agent/agent.py`)
 
@@ -51,7 +55,7 @@ The root agent (Mistral via Azure AI) dispatches to five workflows:
 
 ## Database schema
 
-Built by `data/build_postgres.py` from a JSONL export of the CRIS system.
+Populated by the `sync` service (from the Pure API or an NDJSON export, see [Step 3](#step-3--build-the-database)), or by `data/build_postgres.py` from a JSONL file.
 
 | Table | Key columns |
 |---|---|
@@ -59,6 +63,7 @@ Built by `data/build_postgres.py` from a JSONL export of the CRIS system.
 | `authors` | `uuid`, `name`, `faculty_name`, `orcid` |
 | `document_authors` | `document_id`, `author_uuid` |
 | `document_embeddings` | `document_id`, `embedding vector(N)` (HNSW index, [`pgvector`](https://github.com/pgvector/pgvector)) |
+| `sync_state` | `key`, `value`: the sync service's watermark and load progress (only present when `sync` has run) |
 
 Full-text search via a generated `tsvector` column + GIN index on `documents(title, abstract)`, queried with `websearch_to_tsquery`.  
 Vector search via `pgvector`'s HNSW index (cosine distance).
@@ -69,7 +74,7 @@ Vector search via `pgvector`'s HNSW index (cosine distance).
 |---|---|
 | **Source data** | The publication and author data comes from [Pure](https://pure.eur.nl/), the Erasmus University research information system. The actual export is not part of this repository. See [Data](#data) below for the expected format and a sample dataset you can use to get started. |
 | **Credentials** | No API keys, `.env` files, or Azure/cloud credentials are committed. Copy `.env.example` to `.env` and fill in your own values before running. |
-| **Pre-built database** | The Postgres database is not shipped with this repo. `docker compose` starts an empty Postgres instance; you populate it yourself with `build_postgres.py`. |
+| **Pre-built database** | The Postgres database is not shipped with this repo. `docker compose` starts an empty Postgres instance; you populate it with the `sync` service or `build_postgres.py`. |
 
 ## Data
 
@@ -124,11 +129,15 @@ AZURE_AI_API_BASE=https://your-endpoint.services.ai.azure.com/models
 # Model (optional, change if using a different provider)
 MODEL_NAME=azure_ai/Mistral-Large-3
 
-# Login credentials for the web interface (required)
-AUTH_USER=admin
-AUTH_PASSWORD=change-me
+# Web login: SAML2 against a Microsoft Entra ID enterprise application
 AUTH_SECRET=change-me-to-a-long-random-string
+APP_BASE_URL=http://localhost:3000
+SAML_ENTRY_POINT=https://login.microsoftonline.com/<tenant-id>/saml2
+SAML_IDP_ISSUER=https://sts.windows.net/<tenant-id>/
+SAML_IDP_CERT=<Entra signing certificate, Base64, single line>
 ```
+
+See [`.env.example`](.env.example) for the complete list (including the optional Pure sync and tenant/group restrictions) and [deploy/helm/README.md](deploy/helm/README.md#microsoft-entra-sso-setup) for how to create the Entra enterprise application and find these values.
 
 **Using a different LLM provider?** Set `MODEL_NAME` to the [LiteLLM model string](https://docs.litellm.ai/docs/providers) for your provider and add that provider's key instead. For example:
 
@@ -173,7 +182,41 @@ PGHOST=localhost PGPORT=5432 PGDATABASE=academic PGUSER=academic PGPASSWORD=acad
   python data/build_postgres.py --input your_export.jsonl
 ```
 
-> **Adding new records later:** re-run the script with a JSONL file containing only the new records. The search and vector indexes are rebuilt automatically. Do not re-submit records already in the database since there is no deduplication and you will get duplicates. If in doubt, drop the Postgres volume (`docker compose -f deploy/docker-compose.yml down -v`) and rebuild from scratch.
+**Option C: let the sync service load and maintain it from the Pure API**
+
+`services/sync` talks to the Pure API directly (no JSONL step). On each run it:
+
+1. creates the database if it does not exist;
+2. if `documents` is empty (or a previous full load was interrupted), loads every research output, resuming where it stopped; otherwise loads only records modified since the last run;
+3. embeds any documents that have no embedding yet (new, changed, or left over) through the `embeddings` service.
+
+It is idempotent: records are upserted by id and author links are replaced, so re-running never duplicates anything. Add `PURE_API_KEY` (and optionally `PURE_URL`) to `.env`, then:
+
+```bash
+docker compose -f deploy/docker-compose.yml --env-file .env --profile sync up -d
+docker compose -f deploy/docker-compose.yml logs -f sync
+```
+
+The container runs once at start-up and then on a cron schedule (daily 03:00 UTC by default; export `SYNC_SCHEDULE="<cron>"` to change it). On AKS the same image runs as a Kubernetes CronJob, see [deploy/helm/README.md](deploy/helm/README.md). Search works as soon as documents are loaded; semantic search covers a document once its embedding exists. The full EUR dataset (~265k outputs) takes about 20–30 minutes to load, but embedding it on CPU takes hours. It resumes on the next run if interrupted, and `SYNC_EMBED_MAX_PER_RUN` can spread it over several runs.
+
+**Option D: import an existing Pure export (NDJSON) and embed it locally**
+
+If you already have a full export from `pure_export.py` (NDJSON), the sync service can load it directly. This also embeds on your own machine, which is much faster than the CPU embedding pod (about 15 minutes for ~265k records on an Apple-silicon GPU, versus hours on CPU):
+
+```bash
+# 1. run the embeddings service locally (uses the GPU when available)
+cd services/embeddings && PYTHONPATH=../agent uvicorn embedding_service:app --port 8090
+
+# 2. load the export and embed it (--watermark = a little BEFORE the export started)
+POSTGRES_DSN=postgresql://academic:academic@localhost:5432/academic \
+EMBEDDING_SERVICE_URL=http://localhost:8090 \
+  python services/sync/sync.py --import-ndjson pure_publications.ndjson \
+    --watermark 2026-11-24T10:48:00+01:00
+```
+
+The import records the watermark in `sync_state`, so later sync runs (local or on AKS) only fetch records modified after it. If embedding is interrupted, finish it with `python services/sync/sync.py --embed-only`. To move the result to another Postgres (for example Azure), `pg_dump -Fc` / `pg_restore` the database; `sync_state` travels with it.
+
+> **Adding new records later:** re-run the script with a JSONL file containing only the new records. The search and vector indexes are rebuilt automatically. (`build_postgres.py` does not deduplicate, so do not re-submit records already in the database; the `sync` service has no such limitation.) If in doubt, drop the Postgres volume (`docker compose -f deploy/docker-compose.yml down -v`) and rebuild from scratch.
 
 ---
 
@@ -187,7 +230,7 @@ Docker will build and start Postgres plus the four application services. The fir
 
 The embeddings service loads the model on first start. Allow around 2 minutes before the app is fully ready.
 
-Open [http://localhost:3000](http://localhost:3000) in your browser and log in with the `AUTH_USER` / `AUTH_PASSWORD` you set in `.env`.
+Open [http://localhost:3000](http://localhost:3000) in your browser and sign in through your Microsoft Entra ID tenant (SAML). For purely local testing you need an IdP that speaks SAML; `docker compose --profile local-idp` starts a Keycloak service if you provide a realm export at `deploy/keycloak/entra-sim-realm.json` (not committed).
 
 ---
 
@@ -203,15 +246,24 @@ All configuration is read from `.env`. The full list:
 | `EMBEDDING_MODEL` | no | `BAAI/bge-m3` | Embedding model used by the embedding service and `build_postgres.py` |
 | `POSTGRES_DSN` | no | derived from the vars below | Postgres connection string `mcp` connects with (e.g. `postgresql://user:pass@host:5432/db`). In local docker-compose it's built automatically from `POSTGRES_DB`/`POSTGRES_USER`/`POSTGRES_PASSWORD` — only set it directly when running `mcp` outside docker-compose. |
 | `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` | no | `academic` / `academic` / `academic` | Postgres credentials used by both the `postgres` service and `mcp`'s connection string |
-| `AUTH_USER` | yes | — | Username for the login page |
-| `AUTH_PASSWORD` | yes | — | Password for the login page |
 | `AUTH_SECRET` | yes | — | Secret used to sign session cookies — use a long random string |
+| `APP_BASE_URL` | yes | `http://localhost:3000` | Public URL of the app; must match the Entra Reply URL host (HTTPS in production) |
+| `SAML_ENTRY_POINT` | yes | — | Entra "Login URL" |
+| `SAML_IDP_ISSUER` | yes | — | Entra "Microsoft Entra Identifier" |
+| `SAML_IDP_CERT` | yes | — | Entra signing certificate, Base64, one line, without BEGIN/END lines |
+| `SAML_SP_ENTITY_ID` | no | `APP_BASE_URL` | Entra "Identifier (Entity ID)" |
+| `SAML_TENANT_ID` | no | — | Reject assertions from other Entra tenants |
+| `SAML_ALLOWED_GROUPS` | no | — | Comma-separated Entra group object IDs allowed to sign in |
+| `PURE_API_KEY` | for `sync` | — | Pure API key (sent as the `api-key` header) |
+| `PURE_URL` | no | `https://pure.eur.nl/ws/api` | Pure API base URL |
+| `SYNC_SCHEDULE` | no | `0 3 * * *` | Cron schedule for the compose `sync` service (export it in your shell, not `.env`) |
+| `SYNC_EMBED_MAX_PER_RUN` | no | `0` (all) | Cap on documents embedded per sync run |
 
 ## Kubernetes / AKS deployment
 
 See [deploy/helm/README.md](deploy/helm/README.md) for the full Helm chart reference and the `deploy-aks.sh` one-shot provisioning script.
 
-> **Note:** this branch has not updated the Helm chart or AKS scripts for the Postgres backend — they still configure the `mcp` container with the old DuckDB environment variables and PVC, which the Postgres-based `mcp_server.py` doesn't use. Deploying to AKS as-is will not work until the chart is updated to provision/point at a Postgres instance and pass `POSTGRES_DSN`. This is a known follow-up, not addressed here.
+The chart deploys the five services against an Azure Database for PostgreSQL Flexible Server (or an in-cluster Postgres), configures Microsoft Entra SAML sign-in, and can optionally add the Pure sync CronJob. Each is documented in the Helm README: [Microsoft Entra SSO setup](deploy/helm/README.md#microsoft-entra-sso-setup) and [Pure sync (CronJob)](deploy/helm/README.md#pure-sync-cronjob).
 
 Quick start:
 

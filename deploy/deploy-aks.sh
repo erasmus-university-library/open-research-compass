@@ -75,6 +75,11 @@ fi
 if [[ -z "${SAML_IDP_CERT:-}" ]]; then
   read -rp "Enter SAML_IDP_CERT (Entra signing certificate, Base64, no PEM headers): " SAML_IDP_CERT
 fi
+# Optional: PURE_API_KEY enables the Pure sync CronJob (and replaces JSONL seeding below)
+PURE_API_KEY="${PURE_API_KEY:-}"
+PURE_URL="${PURE_URL:-https://pure.eur.nl/ws/api}"
+SYNC_SCHEDULE="${SYNC_SCHEDULE:-0 3 * * *}"
+
 # Optional: SAML_SP_ENTITY_ID (defaults to APP_BASE_URL), SAML_TENANT_ID, SAML_ALLOWED_GROUPS
 SAML_SP_ENTITY_ID="${SAML_SP_ENTITY_ID:-}"
 SAML_TENANT_ID="${SAML_TENANT_ID:-}"
@@ -120,6 +125,9 @@ docker push "${ACR_SERVER}/mcp:latest"
 
 docker build --platform linux/amd64 --file services/agent/Dockerfile --tag "${ACR_SERVER}/agent:latest" .
 docker push "${ACR_SERVER}/agent:latest"
+
+docker build --platform linux/amd64 --file services/sync/Dockerfile --tag "${ACR_SERVER}/sync:latest" .
+docker push "${ACR_SERVER}/sync:latest"
 
 docker build --platform linux/amd64 --file ui/Dockerfile --tag "${ACR_SERVER}/frontend:latest" ui/
 docker push "${ACR_SERVER}/frontend:latest"
@@ -244,17 +252,29 @@ helm upgrade --install "$HELM_RELEASE" ./deploy/helm/duck-agent \
   --set saml.spEntityId="$SAML_SP_ENTITY_ID" \
   --set saml.tenantId="$SAML_TENANT_ID" \
   --set-string saml.allowedGroups="$SAML_ALLOWED_GROUPS" \
+  ${PURE_API_KEY:+--set sync.enabled=true} \
+  ${PURE_API_KEY:+--set sync.pureApiKey="$PURE_API_KEY"} \
+  ${PURE_API_KEY:+--set sync.pureUrl="$PURE_URL"} \
+  ${PURE_API_KEY:+--set-string sync.schedule="$SYNC_SCHEDULE"} \
   --wait \
   --timeout 10m
 
 # ---------------------------------------------------------------------------
 # 6. Seed the database
 # ---------------------------------------------------------------------------
-log "Seeding Azure PostgreSQL from $DATA_JSONL"
-pip install -q -r data/requirements.txt
+if [[ -n "$PURE_API_KEY" ]]; then
+  # The sync job builds the database from the Pure API when it is empty (full load, then
+  # embeddings), and the CronJob keeps it current afterwards. Start the first run now.
+  log "Starting the initial Pure sync (full load; follow with: kubectl logs -f -n $HELM_NAMESPACE job/sync-initial)"
+  kubectl create job sync-initial --from=cronjob/sync --namespace "$HELM_NAMESPACE" 2>/dev/null \
+    || echo "  job sync-initial already exists; delete it first to rerun"
+else
+  log "Seeding Azure PostgreSQL from $DATA_JSONL"
+  pip install -q -r data/requirements.txt
 
-PGHOST="$PG_HOST" PGPORT=5432 PGDATABASE="$PG_DB" PGUSER="$PG_ADMIN_USER" PGPASSWORD="$POSTGRES_PASSWORD" PGSSLMODE=require \
-  python3 data/build_postgres.py --input "$DATA_JSONL"
+  PGHOST="$PG_HOST" PGPORT=5432 PGDATABASE="$PG_DB" PGUSER="$PG_ADMIN_USER" PGPASSWORD="$POSTGRES_PASSWORD" PGSSLMODE=require \
+    python3 data/build_postgres.py --input "$DATA_JSONL"
+fi
 
 # ---------------------------------------------------------------------------
 # Done
