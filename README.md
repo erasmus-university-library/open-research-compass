@@ -60,7 +60,7 @@ Populated by the `sync` service (from the Pure API or an NDJSON export, see [Ste
 | Table | Key columns |
 |---|---|
 | `documents` | `id`, `issued`, `title`, `language`, `type`, `doi`, `abstract`, generated `search_vector tsvector` |
-| `authors` | `uuid`, `name`, `faculty_name`, `orcid` |
+| `authors` | `uuid`, `name`, `faculty_name`, `orcid`. `faculty_name` is the author's current faculty from their Pure staff profile, or `External` when they have none |
 | `document_authors` | `document_id`, `author_uuid` |
 | `document_embeddings` | `document_id`, `embedding vector(N)` (HNSW index, [`pgvector`](https://github.com/pgvector/pgvector)) |
 | `sync_state` | `key`, `value`: the sync service's watermark and load progress (only present when `sync` has run) |
@@ -197,7 +197,7 @@ docker compose -f deploy/docker-compose.yml --env-file .env --profile sync up -d
 docker compose -f deploy/docker-compose.yml logs -f sync
 ```
 
-The container runs once at start-up and then on a cron schedule (daily 03:00 UTC by default; export `SYNC_SCHEDULE="<cron>"` to change it). On AKS the same image runs as a Kubernetes CronJob, see [deploy/helm/README.md](deploy/helm/README.md). Search works as soon as documents are loaded; semantic search covers a document once its embedding exists. The full EUR dataset (~265k outputs) takes about 20–30 minutes to load, but embedding it on CPU takes hours. It resumes on the next run if interrupted, and `SYNC_EMBED_MAX_PER_RUN` can spread it over several runs.
+The container runs once at start-up and then on a cron schedule (daily 03:00 UTC by default; export `SYNC_SCHEDULE="<cron>"` to change it). On AKS the same image runs as a Kubernetes CronJob, see [deploy/helm/README.md](deploy/helm/README.md). Search works as soon as documents are loaded; semantic search covers a document once its embedding exists. Loading the full EUR dataset (~265k outputs) takes about 20–30 minutes, but embedding it on a CPU-only embeddings service takes many hours (about 4 seconds per abstract on 2 cores). For the first load, prefer [Option D](#step-3--build-the-database): embed on a GPU machine and move the database. The nightly run only embeds what changed, which is small. It resumes if interrupted, and `SYNC_EMBED_MAX_PER_RUN` caps how much one run embeds.
 
 **Option D: import an existing Pure export (NDJSON) and embed it locally**
 
@@ -236,16 +236,34 @@ Open [http://localhost:3000](http://localhost:3000) in your browser and sign in 
 
 ### Environment variable reference
 
-All configuration is read from `.env`. The full list:
+Variables are read from `.env` by docker compose and the `deploy/*.sh` scripts (the UI also reads `ui/.env.local` when run outside Docker). On AKS the same settings are Helm values, see [deploy/helm/README.md](deploy/helm/README.md). Entries marked *internal* are wired up for you in compose and Helm; you only set them when running a service by hand.
+
+**Model and agent**
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
 | `AZURE_AI_API_KEY` | if using Azure AI | — | Azure AI API key |
 | `AZURE_AI_API_BASE` | if using Azure AI | — | Azure AI endpoint URL |
-| `MODEL_NAME` | no | `azure_ai/Mistral-Large-3` | LiteLLM model string for the agent |
-| `EMBEDDING_MODEL` | no | `BAAI/bge-m3` | Embedding model used by the embedding service and `build_postgres.py` |
-| `POSTGRES_DSN` | no | derived from the vars below | Postgres connection string `mcp` connects with (e.g. `postgresql://user:pass@host:5432/db`). In local docker-compose it's built automatically from `POSTGRES_DB`/`POSTGRES_USER`/`POSTGRES_PASSWORD` — only set it directly when running `mcp` outside docker-compose. |
-| `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` | no | `academic` / `academic` / `academic` | Postgres credentials used by both the `postgres` service and `mcp`'s connection string |
+| `MODEL_NAME` | no | `azure_ai/Mistral-Large-3` | LiteLLM model string for the agent. (The compose file's own fallback, used only if the variable is unset, is `azure_ai/mistral-small-2503`; `.env.example` sets it explicitly.) |
+| `MCP_URL` | internal | `http://mcp:9000/sse` | Where the agent reaches the MCP server |
+| `MCP_PORT` | internal | `9000` | Port the MCP server listens on |
+| `AGENT_URL` | internal | `http://agent:8000/` | Where the frontend reaches the agent |
+
+**Database and embeddings**
+
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` | no | `academic` / `academic` / `academic` | Credentials for the compose `postgres` service; the `mcp` and `sync` connection strings are built from them |
+| `POSTGRES_DSN` | internal | derived from the above | Connection string `mcp` and `sync` use (`postgresql://user:pass@host:5432/db`). Set it directly only when running them outside docker compose |
+| `EMBEDDING_MODEL` | no | `BAAI/bge-m3` | Embedding model for the embeddings service and `build_postgres.py`. Changing it changes the vector size, so all embeddings must be rebuilt |
+| `EMBEDDING_SERVICE_URL` | internal | `http://embeddings:8080` | Where `mcp` and `sync` reach the embeddings service |
+| `EMBED_DTYPE` | no | `auto` | Embeddings service precision: `auto` (fp16 only on GPU/MPS, fp32 on CPU), `fp32`, or `fp16`. fp16 on a CPU is about 5x slower |
+| `EMBED_BATCH_CHUNK` | no | `4` | Documents per forward pass inside `/embed_batch`, so bulk requests cannot starve search queries |
+
+**Sign-in (Microsoft Entra ID, SAML2)**
+
+| Variable | Required | Default | Description |
+|---|---|---|---|
 | `AUTH_SECRET` | yes | — | Secret used to sign session cookies — use a long random string |
 | `APP_BASE_URL` | yes | `http://localhost:3000` | Public URL of the app; must match the Entra Reply URL host (HTTPS in production) |
 | `SAML_ENTRY_POINT` | yes | — | Entra "Login URL" |
@@ -254,10 +272,22 @@ All configuration is read from `.env`. The full list:
 | `SAML_SP_ENTITY_ID` | no | `APP_BASE_URL` | Entra "Identifier (Entity ID)" |
 | `SAML_TENANT_ID` | no | — | Reject assertions from other Entra tenants |
 | `SAML_ALLOWED_GROUPS` | no | — | Comma-separated Entra group object IDs allowed to sign in |
-| `PURE_API_KEY` | for `sync` | — | Pure API key (sent as the `api-key` header) |
+
+**Pure sync (`services/sync`)**
+
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `PURE_API_KEY` | for `sync` | — | Pure API key (sent as the `api-key` header). Keep it out of the repo |
 | `PURE_URL` | no | `https://pure.eur.nl/ws/api` | Pure API base URL |
 | `SYNC_SCHEDULE` | no | `0 3 * * *` | Cron schedule for the compose `sync` service (export it in your shell, not `.env`) |
-| `SYNC_EMBED_MAX_PER_RUN` | no | `0` (all) | Cap on documents embedded per sync run |
+| `SYNC_EMBED_MAX_PER_RUN` | no | `0` (all) in compose, `500` on AKS | Cap on documents embedded per run; the rest carries over |
+| `SYNC_EMBED_BATCH` | no | `4` in compose and AKS (`32` if unset) | Documents per embeddings request. Keep small on a CPU embeddings service |
+| `SYNC_EMBED_MAX_CHARS` | no | `8000` | Cut very long title+abstract text before embedding (`0` = no limit) |
+| `SYNC_EMBED_TIMEOUT` | no | `300` | Seconds to wait for one embeddings request (a timeout is not retried) |
+| `SYNC_PAGE_SIZE` | no | `1000` | Records per Pure API page (Pure allows at most 1000) |
+| `SYNC_OVERLAP_MINUTES` | no | `60` | The incremental load re-reads this much before the stored watermark |
+| `SYNC_INITIAL_LOOKBACK_DAYS` | no | `30` | First incremental run against a database that has data but no watermark |
+| `SYNC_MAINTENANCE_WORK_MEM` | no | `1GB` | Postgres memory for building the HNSW index; the whole graph (about 1.5 GB for 265k vectors) must fit or the build slows to a crawl |
 
 ## Kubernetes / AKS deployment
 

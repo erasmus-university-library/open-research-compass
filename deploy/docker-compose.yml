@@ -21,6 +21,9 @@ services:
     build:
       context: ..
       dockerfile: services/embeddings/Dockerfile
+    environment:
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-m3}
+      EMBED_DTYPE: ${EMBED_DTYPE:-auto}
     volumes:
       - model_cache:/root/.cache
     healthcheck:
@@ -65,6 +68,9 @@ services:
       PURE_URL: ${PURE_URL:-https://pure.eur.nl/ws/api}
       PURE_API_KEY: ${PURE_API_KEY:-}
       SYNC_EMBED_MAX_PER_RUN: ${SYNC_EMBED_MAX_PER_RUN:-0}
+      # the embeddings container is CPU-only: small batches and capped text length keep it responsive
+      SYNC_EMBED_BATCH: ${SYNC_EMBED_BATCH:-4}
+      SYNC_EMBED_MAX_CHARS: ${SYNC_EMBED_MAX_CHARS:-8000}
     restart: unless-stopped
     depends_on:
       embeddings:
