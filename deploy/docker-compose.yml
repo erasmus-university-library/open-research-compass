@@ -76,14 +76,33 @@ services:
       dockerfile: Dockerfile
     environment:
       AGENT_URL: http://agent:8000/
-      AUTH_USER: ${AUTH_USER:-admin}
-      AUTH_PASSWORD: ${AUTH_PASSWORD}
       AUTH_SECRET: ${AUTH_SECRET}
+      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:3000}
+      SAML_ENTRY_POINT: ${SAML_ENTRY_POINT:-http://localhost:8080/realms/entra-sim/protocol/saml}
+      SAML_IDP_ISSUER: ${SAML_IDP_ISSUER:-http://localhost:8080/realms/entra-sim}
+      SAML_IDP_CERT: ${SAML_IDP_CERT:-MIICtDCCAZwCCQDP8THf0eP8mDANBgkqhkiG9w0BAQsFADAcMRowGAYDVQQDDBFlbnRyYS1zaW0tc2lnbmluZzAeFw0yNjExMDkxNDE2NTRaFw0zNjExMDYxNDE2NTRaMBwxGjAYBgNVBAMMEWVudHJhLXNpbS1zaWduaW5nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtTgsiTHMbVVJzrydR58b/Y/XJSJUYhNkyQ1nWvgsQ8suya85ZkKLd2ah70HO830YBMtmJQ5nemhOAUbFyvoLLJfU3NKoHKY4ahwh4sIlUM/613ppIhRudaT4DvdUN0Fqz4dKvcqmj+qrKq83i02R/omj9er+k3VwyxUSnvo8qZ0AkFP/9MFo7I6UHlCbNMQPmWPRn6nXS67sIHUE64ramyBq5SLFn6M7dvMlIar74gsvxR/Z679n4Yc7ZvcBg6nM5SYjQ6X4ZN9Ju9dCYzgPwgZmyEb7l34YtXLy68iXU1cAJ3Je1s6NvOvepc75Qreuji8ET2yZw+Vf9d/tAjDJ1QIDAQABMA0GCSqGSIb3DQEBCwUAA4IBAQBkrBwb/bTnNnZ/AVl44MiTotksBiwHVe5LpEJMPyamiWfznovTIQXRuBQdHy7yDTQXUydi68kP7dIGPrFlOUWlcZ5XT3O5v8P1qPqAI/IQG9ko8r4wcM5WyWtofE7Q4qHtjvq2Co3RtnuUKy9uXuyEkslZRo6VMPzZavff0Dqhplm/w4sY5+kQ329NV7b0i/llE3jfG2LGvfEb4DxXQoEJJrRRyWBOIKCHD8+ajs1KSNVe3y1b1/tR5SGas6vNATpXUhm4fB50Gt/y/YLw3E1lfS3orMqtY8Jx43qSGYmdHYMHWXw+vOrLA/VQ+qm8RD8cWYAGOgJGCNXaRsuAsK30}
+      SAML_SP_ENTITY_ID: ${SAML_SP_ENTITY_ID:-http://localhost:3000}
+      SAML_TENANT_ID: ${SAML_TENANT_ID:-11111111-2222-3333-4444-555555555555}
+      SAML_ALLOWED_GROUPS: ${SAML_ALLOWED_GROUPS:-aaaaaaaa-0000-0000-0000-000000000001}
     ports:
       - "3000:3000"
     depends_on:
       agent:
         condition: service_healthy
+
+  # Local stand-in for Microsoft Entra ID (SAML IdP). Not for production.
+  # Start with: docker compose --profile local-idp up keycloak
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0
+    profiles: ["local-idp"]
+    command: start-dev --import-realm
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+    volumes:
+      - ./keycloak/entra-sim-realm.json:/opt/keycloak/data/import/entra-sim-realm.json:ro
+    ports:
+      - "8080:8080"
 
 volumes:
   model_cache:

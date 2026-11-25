@@ -11,9 +11,17 @@ azureAiApiBase: ""    # --set azureAiApiBase=<endpoint>
 modelName: "azure_ai/Mistral-Large-3"  # --set modelName=<model>
 
 auth:
-  user: ""            # --set auth.user=<username>
-  password: ""        # --set auth.password=<password>
-  secret: ""          # --set auth.secret=<long-random-string>
+  secret: ""          # --set auth.secret=<long-random-string>  (session cookie signing)
+  baseUrl: ""         # --set auth.baseUrl=https://<public-host>  (must match the Entra Reply URL host)
+
+# SAML2 SSO (Microsoft Entra ID enterprise application)
+saml:
+  entryPoint: ""      # Entra "Login URL"
+  idpIssuer: ""       # Entra "Microsoft Entra Identifier"
+  idpCert: ""         # Entra signing certificate, Base64 (no PEM headers)
+  spEntityId: ""      # Entra "Identifier (Entity ID)"; defaults to auth.baseUrl
+  tenantId: ""        # optional: reject assertions from other tenants
+  allowedGroups: ""   # optional: comma-separated Entra group object IDs
 
 storage:
   accountName: ""     # --set storage.accountName=<name>
@@ -23,6 +31,7 @@ storage:
     size: 10Gi
 
 postgres:
+  host: ""          # --set postgres.host=<server>.postgres.database.azure.com to use Azure Database for PostgreSQL Flexible Server (skips the in-cluster pod, forces sslmode=require)
   image:
     repository: pgvector/pgvector
     tag: pg16

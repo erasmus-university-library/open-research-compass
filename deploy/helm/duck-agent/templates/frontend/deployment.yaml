@@ -39,16 +39,41 @@ spec:
           env:
             - name: AGENT_URL
               value: http://agent:{{ .Values.agent.port }}/
-            - name: AUTH_USER
+            - name: APP_BASE_URL
               valueFrom:
                 secretKeyRef:
                   name: auth-secret
-                  key: auth_user
-            - name: AUTH_PASSWORD
+                  key: app_base_url
+            - name: SAML_ENTRY_POINT
               valueFrom:
                 secretKeyRef:
                   name: auth-secret
-                  key: auth_password
+                  key: saml_entry_point
+            - name: SAML_IDP_ISSUER
+              valueFrom:
+                secretKeyRef:
+                  name: auth-secret
+                  key: saml_idp_issuer
+            - name: SAML_IDP_CERT
+              valueFrom:
+                secretKeyRef:
+                  name: auth-secret
+                  key: saml_idp_cert
+            - name: SAML_SP_ENTITY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: auth-secret
+                  key: saml_sp_entity_id
+            - name: SAML_TENANT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: auth-secret
+                  key: saml_tenant_id
+            - name: SAML_ALLOWED_GROUPS
+              valueFrom:
+                secretKeyRef:
+                  name: auth-secret
+                  key: saml_allowed_groups
             - name: AUTH_SECRET
               valueFrom:
                 secretKeyRef:

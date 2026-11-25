@@ -15,48 +15,20 @@ export default async function LoginPage({
           <p className="text-sm text-[#002328]/60">Sign in to continue</p>
         </div>
 
-        <form action="/api/auth/login" method="POST" className="flex flex-col gap-4">
-          {error && (
-            <p className="rounded-[0.4rem] border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
-              Invalid username or password.
-            </p>
-          )}
+        {error && (
+          <p className="rounded-[0.4rem] border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+            {error === "denied"
+              ? "Sign-in was rejected. You may not have access to this application."
+              : "Sign-in failed. Please try again."}
+          </p>
+        )}
 
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="username" className="text-sm font-medium text-[#002328]">
-              Username
-            </label>
-            <input
-              id="username"
-              name="username"
-              type="text"
-              required
-              autoComplete="username"
-              className="h-10 rounded-[0.4rem] border border-[#e3dad8] px-3 text-sm text-[#002328] outline-none focus:border-[#0c8066] focus:ring-1 focus:ring-[#0c8066]"
-            />
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="password" className="text-sm font-medium text-[#002328]">
-              Password
-            </label>
-            <input
-              id="password"
-              name="password"
-              type="password"
-              required
-              autoComplete="current-password"
-              className="h-10 rounded-[0.4rem] border border-[#e3dad8] px-3 text-sm text-[#002328] outline-none focus:border-[#0c8066] focus:ring-1 focus:ring-[#0c8066]"
-            />
-          </div>
-
-          <button
-            type="submit"
-            className="h-10 rounded-[1.2rem] bg-[#0c8066] text-sm font-medium text-white transition-colors hover:bg-[#002328]"
-          >
-            Sign in
-          </button>
-        </form>
+        <a
+          href="/api/auth/saml/login"
+          className="flex h-10 items-center justify-center rounded-[1.2rem] bg-[#0c8066] text-sm font-medium text-white transition-colors hover:bg-[#002328]"
+        >
+          Sign in with SSO
+        </a>
       </div>
     </div>
   );

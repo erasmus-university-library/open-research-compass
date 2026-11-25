@@ -6,6 +6,7 @@ import "./style.css";
 import { CopilotChat } from "@copilotkit/react-core/v2";
 import { CopilotKit, useCopilotChat, useCopilotChatInternal } from "@copilotkit/react-core";
 import { TextMessage, MessageRole } from "@copilotkit/runtime-client-gql";
+import { citeSourcesToolRenderer } from "./CiteSourcesRenderer";
 
 const TOOL_LABELS: Record<string, string> = {
   search_database:  "Searching",
@@ -119,6 +120,7 @@ const AgenticChat: React.FC<AgenticChatProps> = ({ params }) => {
     <CopilotKit
       runtimeUrl={`/api/copilotkit/${integrationId}`}
       agent="root_agent"
+      renderToolCalls={[citeSourcesToolRenderer]}
     >
       <Chat />
     </CopilotKit>

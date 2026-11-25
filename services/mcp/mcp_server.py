@@ -67,6 +67,7 @@ def most_similar_internal(query: str):
 
     sql_text = """
     SELECT
+        d.id AS document_id,
         d.issued,
         d.title,
         d.doi,
@@ -112,6 +113,7 @@ def hybrid_search_internal(
 
     sql_text = f"""
     SELECT
+        d.id AS document_id,
         d.issued,
         d.title,
         d.doi,
@@ -205,6 +207,7 @@ def search_authors_internal(names: List[str]):
 
     sql_text = """
     SELECT
+        d.id AS document_id,
         d.issued,
         d.title,
         d.doi,
@@ -226,6 +229,36 @@ def search_authors_internal(names: List[str]):
 
     with pool.connection() as conn, conn.cursor() as cur:
         cur.execute(sql_text, {"patterns": patterns})
+        return cur.fetchall()
+
+# ============================================================
+# CITE SOURCES
+# ============================================================
+
+def cite_sources_internal(document_ids: List[str]):
+    if not document_ids:
+        return []
+
+    document_ids = [str(doc_id) for doc_id in document_ids]
+
+    sql_text = """
+    SELECT
+        d.id AS document_id,
+        d.issued,
+        d.title,
+        d.doi,
+        d.abstract,
+        string_agg(a.name || ' (' || COALESCE(a.faculty_name, '') || ')', '; ') AS authors
+    FROM documents d
+    JOIN document_authors da ON d.id = da.document_id
+    JOIN authors a ON da.author_uuid = a.uuid
+    WHERE d.id = ANY(%(document_ids)s)
+    GROUP BY d.id
+    ORDER BY array_position(%(document_ids)s::text[], d.id)
+    """
+
+    with pool.connection() as conn, conn.cursor() as cur:
+        cur.execute(sql_text, {"document_ids": document_ids})
         return cur.fetchall()
 
 # ============================================================
@@ -416,7 +449,9 @@ def most_similar(query: str):
 
     Returns:
         JSON array of up to 10 documents ordered by descending cosine similarity,
-        each with: issued, title, doi, abstract, author_names, similarity (float 0–1).
+        each with: document_id, issued, title, doi, abstract, author_names,
+        similarity (float 0–1). Keep track of document_id for any publication you
+        cite in your answer — pass the ids to cite_sources before finishing.
     """
     return most_similar_internal(query)
 
@@ -443,7 +478,9 @@ def search_hybrid(
 
     Returns:
         Up to 15 documents ordered by semantic similarity (highest first),
-        each with: issued, title, doi, abstract, authors, similarity.
+        each with: document_id, issued, title, doi, abstract, authors, similarity.
+        Keep track of document_id for any publication you cite in your answer —
+        pass the ids to cite_sources before finishing.
     """
     return hybrid_search_internal(
         queries=queries,
@@ -501,10 +538,39 @@ def search_authors(names: List[str]):
 
     Returns:
         All documents authored by any of the matched authors, ordered by issued
-        date descending. Each document has: issued, title, doi, abstract, authors
-        (semicolon-separated name (faculty) pairs).
+        date descending. Each document has: document_id, issued, title, doi,
+        abstract, authors (semicolon-separated name (faculty) pairs). Keep track
+        of document_id for any publication you cite in your answer — pass the
+        ids to cite_sources before finishing.
     """
     return search_authors_internal(names)
+
+
+@mcp.tool()
+def cite_sources(document_ids: List[str]):
+    """
+    Register the publications actually cited in your answer, so the UI can
+    display them as a numbered source list alongside your response.
+
+    Call this exactly once, as the LAST tool call before writing your final
+    answer, whenever that answer draws on publications returned by
+    most_similar, search_hybrid, or search_authors. List document_id values
+    in the same order as the [1], [2], ... markers you use inline in the
+    answer text — document_ids[0] becomes [1], document_ids[1] becomes [2],
+    etc. Only include documents you actually used to support a claim, not
+    every document that was retrieved. Skip this call entirely if your answer
+    doesn't rely on specific publications (e.g. expert rankings, schema
+    questions, faculty lists).
+
+    Args:
+        document_ids: Ordered list of document_id values (from the tool
+                       results above) matching your inline [n] markers.
+
+    Returns:
+        JSON array of the cited documents in the given order, each with:
+        document_id, issued, title, doi, abstract, authors.
+    """
+    return cite_sources_internal(document_ids)
 
 
 @mcp.tool()

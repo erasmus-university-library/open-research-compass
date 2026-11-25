@@ -15,6 +15,11 @@ STORAGE_ACCOUNT="duckagentsa"    # globally unique, lowercase, 3-24 chars
 FILE_SHARE_MODELS="model-cache"
 HELM_RELEASE="duck-agent"
 HELM_NAMESPACE="duck-agent"
+PG_SERVER="duck-agent-pg"        # globally unique, lowercase; becomes <name>.postgres.database.azure.com
+PG_ADMIN_USER="academic"
+PG_DB="academic"
+PG_SKU="Standard_B1ms"           # Burstable; raise (e.g. Standard_D2ds_v5 + --tier GeneralPurpose) for larger datasets
+PG_STORAGE_GB=32
 DATA_JSONL="./data/sample_data.jsonl"   # JSONL file to seed Postgres from
 
 # ---------------------------------------------------------------------------
@@ -48,9 +53,32 @@ if [[ -z "${AZURE_AI_API_BASE:-}" ]]; then
 fi
 
 if [[ -z "${POSTGRES_PASSWORD:-}" ]]; then
-  read -rsp "Enter POSTGRES_PASSWORD (for the in-cluster Postgres instance): " POSTGRES_PASSWORD
+  read -rsp "Enter POSTGRES_PASSWORD (admin password for the Azure PostgreSQL Flexible Server): " POSTGRES_PASSWORD
   echo
 fi
+
+# Microsoft Entra ID (SAML) — see deploy/helm/README.md "Microsoft Entra SSO setup"
+if [[ -z "${AUTH_SECRET:-}" ]]; then
+  AUTH_SECRET=$(openssl rand -base64 48 | tr -d '\n')
+  log "Generated AUTH_SECRET for session signing (add AUTH_SECRET to .env to keep sessions across redeploys)"
+fi
+
+if [[ -z "${APP_BASE_URL:-}" ]]; then
+  read -rp "Enter APP_BASE_URL (public https URL users will visit; must match the Entra Reply URL host): " APP_BASE_URL
+fi
+if [[ -z "${SAML_ENTRY_POINT:-}" ]]; then
+  read -rp "Enter SAML_ENTRY_POINT (Entra 'Login URL'): " SAML_ENTRY_POINT
+fi
+if [[ -z "${SAML_IDP_ISSUER:-}" ]]; then
+  read -rp "Enter SAML_IDP_ISSUER (Entra 'Microsoft Entra Identifier'): " SAML_IDP_ISSUER
+fi
+if [[ -z "${SAML_IDP_CERT:-}" ]]; then
+  read -rp "Enter SAML_IDP_CERT (Entra signing certificate, Base64, no PEM headers): " SAML_IDP_CERT
+fi
+# Optional: SAML_SP_ENTITY_ID (defaults to APP_BASE_URL), SAML_TENANT_ID, SAML_ALLOWED_GROUPS
+SAML_SP_ENTITY_ID="${SAML_SP_ENTITY_ID:-}"
+SAML_TENANT_ID="${SAML_TENANT_ID:-}"
+SAML_ALLOWED_GROUPS="${SAML_ALLOWED_GROUPS:-}"
 
 # ---------------------------------------------------------------------------
 # 1. Resource group
@@ -140,6 +168,59 @@ az storage share create \
   --output none
 
 # ---------------------------------------------------------------------------
+# 4b. Azure Database for PostgreSQL Flexible Server
+#     Public access, locked down by firewall to the AKS outbound IP and this machine
+# ---------------------------------------------------------------------------
+log "Creating PostgreSQL Flexible Server: $PG_SERVER (this takes ~5 minutes)"
+MY_IP=$(curl -fsS https://api.ipify.org)
+
+AKS_OUTBOUND_IP_ID=$(az aks show \
+  --name "$AKS_NAME" \
+  --resource-group "$RESOURCE_GROUP" \
+  --query "networkProfile.loadBalancerProfile.effectiveOutboundIPs[0].id" \
+  --output tsv)
+AKS_OUTBOUND_IP=$(az network public-ip show --ids "$AKS_OUTBOUND_IP_ID" --query ipAddress --output tsv)
+
+az postgres flexible-server create \
+  --name "$PG_SERVER" \
+  --resource-group "$RESOURCE_GROUP" \
+  --location "$LOCATION" \
+  --version 16 \
+  --tier Burstable \
+  --sku-name "$PG_SKU" \
+  --storage-size "$PG_STORAGE_GB" \
+  --admin-user "$PG_ADMIN_USER" \
+  --admin-password "$POSTGRES_PASSWORD" \
+  --public-access "$AKS_OUTBOUND_IP" \
+  --yes \
+  --output none
+
+az postgres flexible-server db create \
+  --server-name "$PG_SERVER" \
+  --resource-group "$RESOURCE_GROUP" \
+  --name "$PG_DB" \
+  --output none
+
+# Allow this machine to seed the database
+az postgres flexible-server firewall-rule create \
+  --server-name "$PG_SERVER" \
+  --resource-group "$RESOURCE_GROUP" \
+  --name seed-client \
+  --start-ip-address "$MY_IP" \
+  --end-ip-address "$MY_IP" \
+  --output none
+
+# pgvector must be allow-listed before CREATE EXTENSION vector works
+az postgres flexible-server parameter set \
+  --server-name "$PG_SERVER" \
+  --resource-group "$RESOURCE_GROUP" \
+  --name azure.extensions \
+  --value VECTOR \
+  --output none
+
+PG_HOST="${PG_SERVER}.postgres.database.azure.com"
+
+# ---------------------------------------------------------------------------
 # 5. Helm install
 # ---------------------------------------------------------------------------
 log "Installing Helm chart"
@@ -151,27 +232,29 @@ helm upgrade --install "$HELM_RELEASE" ./deploy/helm/duck-agent \
   --set azureAiApiBase="$AZURE_AI_API_BASE" \
   --set storage.accountName="$STORAGE_ACCOUNT" \
   --set storage.accountKey="$STORAGE_KEY" \
+  --set postgres.host="$PG_HOST" \
+  --set postgres.user="$PG_ADMIN_USER" \
+  --set postgres.db="$PG_DB" \
   --set postgres.password="$POSTGRES_PASSWORD" \
+  --set auth.secret="$AUTH_SECRET" \
+  --set auth.baseUrl="$APP_BASE_URL" \
+  --set saml.entryPoint="$SAML_ENTRY_POINT" \
+  --set saml.idpIssuer="$SAML_IDP_ISSUER" \
+  --set saml.idpCert="$SAML_IDP_CERT" \
+  --set saml.spEntityId="$SAML_SP_ENTITY_ID" \
+  --set saml.tenantId="$SAML_TENANT_ID" \
+  --set-string saml.allowedGroups="$SAML_ALLOWED_GROUPS" \
   --wait \
   --timeout 10m
 
 # ---------------------------------------------------------------------------
 # 6. Seed the database
 # ---------------------------------------------------------------------------
-log "Seeding Postgres from $DATA_JSONL"
+log "Seeding Azure PostgreSQL from $DATA_JSONL"
 pip install -q -r data/requirements.txt
 
-kubectl port-forward svc/postgres 5432:5432 --namespace "$HELM_NAMESPACE" &
-PORT_FORWARD_PID=$!
-trap 'kill "$PORT_FORWARD_PID" 2>/dev/null || true' EXIT
-
-sleep 5 # let the port-forward connection establish
-
-PGHOST=localhost PGPORT=5432 PGDATABASE=academic PGUSER=academic PGPASSWORD="$POSTGRES_PASSWORD" \
+PGHOST="$PG_HOST" PGPORT=5432 PGDATABASE="$PG_DB" PGUSER="$PG_ADMIN_USER" PGPASSWORD="$POSTGRES_PASSWORD" PGSSLMODE=require \
   python3 data/build_postgres.py --input "$DATA_JSONL"
-
-kill "$PORT_FORWARD_PID" 2>/dev/null || true
-trap - EXIT
 
 # ---------------------------------------------------------------------------
 # Done
@@ -187,7 +270,11 @@ FRONTEND_IP=$(kubectl get service frontend \
   --output jsonpath='{.status.loadBalancer.ingress[0].ip}')
 
 echo ""
-echo "  App URL: http://${FRONTEND_IP}/app/default"
+echo "  Frontend LoadBalancer IP: ${FRONTEND_IP}"
+echo "  Point DNS for ${APP_BASE_URL} at this IP (terminate TLS in front of it), then verify in Entra:"
+echo "    Identifier (Entity ID): ${SAML_SP_ENTITY_ID:-$APP_BASE_URL}"
+echo "    Reply URL (ACS):        ${APP_BASE_URL%/}/api/auth/saml/acs"
+echo "    SP metadata:            ${APP_BASE_URL%/}/api/auth/saml/metadata"
 echo ""
 echo "Useful commands:"
 echo "  kubectl get pods -n $HELM_NAMESPACE           # check pod status"

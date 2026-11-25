@@ -27,7 +27,7 @@ spec:
             - sh
             - -c
             - |
-              until nc -z postgres {{ .Values.postgres.port }}; do
+              until nc -z {{ .Values.postgres.host | default "postgres" }} {{ .Values.postgres.port }}; do
                 echo "waiting for postgres..."; sleep 5
               done
         - name: wait-for-embeddings
