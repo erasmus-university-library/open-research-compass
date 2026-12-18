@@ -145,55 +145,6 @@ def hybrid_search_internal(
         cur.execute(sql_text, params)
         return cur.fetchall()
 
-# ============================================================
-# AUTHOR STATS
-# ============================================================
-
-def get_author_stats_internal(
-    queries: str,
-    query: str,
-    faculty_name: Optional[str] = None
-):
-    if not queries or not query:
-        return []
-
-    embedding, _ = get_embedding(query)
-
-    params = {"queries": queries, "embedding": Vector(embedding)}
-
-    faculty_clause = ""
-    if faculty_name:
-        faculty_clause = "AND a.faculty_name = %(faculty_name)s"
-        params["faculty_name"] = faculty_name
-
-    sql_text = f"""
-    WITH candidates AS (
-        SELECT id
-        FROM documents
-        WHERE search_vector @@ websearch_to_tsquery('english', %(queries)s)
-    ),
-    paper_similarity AS (
-        SELECT c.id, 1 - (de.embedding <=> %(embedding)s) AS cosine_sim
-        FROM candidates c
-        JOIN document_embeddings de ON de.document_id = c.id
-    )
-    SELECT
-        a.name || ' (' || COALESCE(a.faculty_name, '') || ')' AS expert,
-        SUM(ps.cosine_sim) AS semantic_relevance_score
-    FROM paper_similarity ps
-    JOIN document_authors da ON ps.id = da.document_id
-    JOIN authors a ON da.author_uuid = a.uuid
-    WHERE a.faculty_name != 'External'
-    {faculty_clause}
-    GROUP BY a.name, a.faculty_name
-    HAVING SUM(ps.cosine_sim) > 0
-    ORDER BY semantic_relevance_score DESC
-    LIMIT 50
-    """
-
-    with pool.connection() as conn, conn.cursor() as cur:
-        cur.execute(sql_text, params)
-        return cur.fetchall()
 
 # ============================================================
 # EXPERT EVIDENCE
@@ -595,41 +546,6 @@ def search_hybrid(
         queries=queries,
         query=query,
         faculty_name=faculty_name,
-    )
-
-
-@mcp.tool()
-def get_author_stats(
-    queries: str,
-    query: str,
-    faculty_name: Optional[str] = None
-):
-    """
-    Rank internal Erasmus authors by number of semantically relevant publications for a topic.
-
-    PREFER get_expert_evidence for the EXPERT workflow — it applies the same
-    ranking but also returns each candidate's strongest matching paper titles,
-    so you can verify their research focus before presenting them. Use this
-    tool only when you need the full top-50 list without evidence details.
-
-    Returns the top 50 authors ranked by sum of cosine similarity scores across
-    their keyword-matching papers — use the top 5 to generate expert bios.
-
-    Args:
-        queries: A keyword query string of OR-joined terms and quoted phrases.
-                 Use the output of expansion_agent verbatim.
-        query: The original user question, used to compute semantic similarity.
-        faculty_name: Optional filter. Call get_faculties() to get valid values.
-
-    Returns:
-        List of up to 50 authors ordered by semantic_relevance_score descending,
-        each with: expert (name (faculty)), semantic_relevance_score (float).
-        External authors are excluded automatically.
-    """
-    return get_author_stats_internal(
-        queries=queries,
-        query=query,
-        faculty_name=faculty_name
     )
 
 
