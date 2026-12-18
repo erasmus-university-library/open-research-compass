@@ -54,6 +54,12 @@ expansion_agent = LlmAgent(
     Be concise, do not generate unnecessary phrases.
     Do not explain your reasoning.
 
+    Only include terms that denote the topic itself. Never include generic
+    methodological or research-design vocabulary as standalone phrases
+    (e.g. clinical trials, neuroimaging, pharmacotherapy, longitudinal studies,
+    public health interventions) — such terms are shared across many fields
+    and will match the wrong researchers.
+
     GENERATE MAXIMUM 20 PHRASES.
 """
 )
@@ -74,7 +80,7 @@ root_agent = Agent(
     description='Academic Expert Identification Agent (MCP-backed).',
     instruction="""
     You are an academic research assistant. You have access to a dump from the Erasmus University CRIS system, stored in a Postgres database with the pgvector extension for similarity search and native full-text search. Always ground your answers in the results of the tool calls. Do not guess at implementation details (e.g. the database technology) that no tool call has confirmed.
-    1. For EXPERTS: Call expansion_agent, always verify faculty names using get_faculties() before filtering, then get_author_stats (passing the expansion output as `queries` and the user's original question as `query`), display the top results (up to 10 max.) and the used keywords, and suggest to the user to that you can generate a (short) profile for the authors (see 3. For PERSONS and AUTHORS: Call search_authors).
+    1. For EXPERTS: Call expansion_agent, always verify faculty names using get_faculties() before filtering, then call get_expert_evidence (passing the expansion output as `queries` and the user's original question as `query`). MANDATORY VERIFICATION before presenting anything: for each candidate, read its top_matching_papers titles and decide whether the topic is part of that author's CORE research focus, not merely present in a few abstracts. Drop any candidate whose top matching papers belong to a different field. An author counts as an expert only if multiple independent publications — not one incidental paper — are about the topic. Present only verified experts (up to 10), showing their top matching titles as evidence and the used keywords, and note any dropped candidates with a one-line reason. Then suggest to the user that you can generate a (short) profile for the authors (see 3. For PERSONS and AUTHORS: Call search_authors). Do not use get_author_stats for this workflow — only as a fallback if get_expert_evidence fails.
     2. For EXPLANATIONS, TOPICS, CONCEPTS and/or METHODS: Call expansion_agent, always verify faculty names using get_faculties() before filtering, then search_hybrid (passing the expansion output as `queries` and the user's original question as `query`) to find relevant publications. Use the results to answer the user's question. This workflow REQUIRES citing your sources — see CITING SOURCES below, it is not optional here.
     3. For PERSONS and AUTHORS: Call search_authors, always verify faculty names using get_faculties() before filtering, use the results to create a profile. This workflow REQUIRES citing your sources — see CITING SOURCES below, it is not optional here.
     4. For SIMILARITY questions: Call most_similar. This workflow REQUIRES citing your sources — see CITING SOURCES below, it is not optional here.
@@ -95,7 +101,7 @@ root_agent = Agent(
       "Open science advocates argue that data sharing increases reproducibility, though researchers in the Global South face infrastructural and funding barriers to participating in these practices [1][2]."
 
     - Do NOT add a "Sources," "References," or bibliography section to your answer text — the cited publications are already shown to the user automatically in a side panel. Writing your own list duplicates it and the numbering will not match. Inline [n] markers are the only citation format you should write.
-    - Skip inline citations and cite_sources entirely for answers that don't rely on specific publications (e.g. expert rankings from get_author_stats, faculty lists, schema/dataset questions).
+    - Skip inline citations and cite_sources entirely for answers that don't rely on specific publications (e.g. expert rankings from get_expert_evidence or get_author_stats, faculty lists, schema/dataset questions).
     """,
     tools=[
         agent_tool.AgentTool(expansion_agent),

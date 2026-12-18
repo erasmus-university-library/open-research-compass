@@ -196,6 +196,115 @@ def get_author_stats_internal(
         return cur.fetchall()
 
 # ============================================================
+# EXPERT EVIDENCE
+# ============================================================
+
+def get_expert_evidence_internal(
+    queries: str,
+    query: str,
+    faculty_name: Optional[str] = None,
+    min_cosine: float = 0.35,
+    authors_limit: int = 15,
+    papers_per_author: int = 3,
+):
+    """Rank candidate experts for a topic AND return the evidence for why
+    each matched (titles of their strongest topic-relevant papers), so the
+    agent can verify each candidate's research focus before presenting them.
+
+    Compared to get_author_stats_internal, this applies precision guardrails:
+      * per-paper relevance floor (min_cosine) — papers with weak vector
+        similarity can't contribute, even if a keyword matched;
+      * authors need at least 2 relevant papers to qualify as experts;
+      * the strongest matching papers per author are returned as evidence.
+    """
+    if not queries or not query:
+        return []
+
+    embedding, _ = get_embedding(query)
+
+    params = {
+        "queries": queries,
+        "embedding": Vector(embedding),
+        "min_cosine": min_cosine,
+        "authors_limit": authors_limit,
+        "papers_per_author": papers_per_author,
+    }
+
+    faculty_clause = ""
+    if faculty_name:
+        faculty_clause = "AND a.faculty_name = %(faculty_name)s"
+        params["faculty_name"] = faculty_name
+
+    sql_text = f"""
+    WITH candidates AS (
+        SELECT id
+        FROM documents
+        WHERE search_vector @@ websearch_to_tsquery('english', %(queries)s)
+    ),
+    paper_similarity AS (
+        SELECT c.id, 1 - (de.embedding <=> %(embedding)s) AS cosine_sim
+        FROM candidates c
+        JOIN document_embeddings de ON de.document_id = c.id
+        WHERE 1 - (de.embedding <=> %(embedding)s) >= %(min_cosine)s
+    ),
+    author_scores AS (
+        SELECT
+            a.uuid,
+            a.name || ' (' || COALESCE(a.faculty_name, '') || ')' AS expert,
+            COUNT(*)           AS matching_papers,
+            SUM(ps.cosine_sim) AS semantic_relevance_score,
+            MAX(ps.cosine_sim) AS best_paper_sim
+        FROM paper_similarity ps
+        JOIN document_authors da ON ps.id = da.document_id
+        JOIN authors a ON da.author_uuid = a.uuid
+        WHERE a.faculty_name != 'External'
+        {faculty_clause}
+        GROUP BY a.uuid, a.name, a.faculty_name
+        HAVING COUNT(*) >= 2
+    ),
+    top_authors AS (
+        SELECT *
+        FROM author_scores
+        ORDER BY semantic_relevance_score DESC
+        LIMIT %(authors_limit)s
+    ),
+    evidence AS (
+        SELECT
+            ta.uuid,
+            d.title,
+            d.issued,
+            ps.cosine_sim,
+            row_number() OVER (
+                PARTITION BY ta.uuid ORDER BY ps.cosine_sim DESC
+            ) AS rn
+        FROM top_authors ta
+        JOIN document_authors da ON da.author_uuid = ta.uuid
+        JOIN paper_similarity ps ON ps.id = da.document_id
+        JOIN documents d ON d.id = ps.id
+    )
+    SELECT
+        ta.expert,
+        ta.matching_papers,
+        round(ta.semantic_relevance_score::numeric, 3) AS semantic_relevance_score,
+        round(ta.best_paper_sim::numeric, 3)           AS best_paper_sim,
+        json_agg(
+            json_build_object(
+                'title', e.title,
+                'issued', e.issued,
+                'cosine_sim', round(e.cosine_sim::numeric, 3)
+            ) ORDER BY e.rn
+        ) AS top_matching_papers
+    FROM top_authors ta
+    JOIN evidence e ON e.uuid = ta.uuid AND e.rn <= %(papers_per_author)s
+    GROUP BY ta.expert, ta.matching_papers, ta.semantic_relevance_score, ta.best_paper_sim
+    ORDER BY ta.semantic_relevance_score DESC
+    """
+
+    with pool.connection() as conn, conn.cursor() as cur:
+        cur.execute(sql_text, params)
+        return cur.fetchall()
+
+# ============================================================
 # SEARCH AUTHORS
 # ============================================================
 
@@ -498,9 +607,11 @@ def get_author_stats(
     """
     Rank internal Erasmus authors by number of semantically relevant publications for a topic.
 
-    Use this as STEP 2 of the EXPERT workflow, after expansion_agent has produced
-    expanded search terms. Pass those expanded terms as `queries` and the original
-    user question as `query`.
+    PREFER get_expert_evidence for the EXPERT workflow — it applies the same
+    ranking but also returns each candidate's strongest matching paper titles,
+    so you can verify their research focus before presenting them. Use this
+    tool only when you need the full top-50 list without evidence details.
+
     Returns the top 50 authors ranked by sum of cosine similarity scores across
     their keyword-matching papers — use the top 5 to generate expert bios.
 
@@ -516,6 +627,49 @@ def get_author_stats(
         External authors are excluded automatically.
     """
     return get_author_stats_internal(
+        queries=queries,
+        query=query,
+        faculty_name=faculty_name
+    )
+
+
+@mcp.tool()
+def get_expert_evidence(
+    queries: str,
+    query: str,
+    faculty_name: Optional[str] = None,
+):
+    """
+    Rank candidate experts for a topic TOGETHER WITH the evidence for why each
+    matched: the number of topic-relevant papers and the titles of their
+    strongest-matching papers, each with its per-paper cosine similarity.
+
+    Use this as STEP 2 of the EXPERT workflow (after expansion_agent), instead
+    of get_author_stats, whenever you need to present a ranked expert list.
+    It lets you verify each candidate's actual research focus before
+    recommending them, so you can drop experts whose matching papers are
+    off-topic (e.g. an expert on "drug addiction" whose strongest matches are
+    actually about stroke trials or cancer drugs).
+
+    Precision guardrails vs. get_author_stats: papers below a per-paper
+    relevance floor are excluded, and authors need at least 2 relevant papers
+    to be ranked at all.
+
+    Args:
+        queries: A keyword query string of OR-joined terms and quoted phrases.
+                 Use the output of expansion_agent verbatim.
+        query: The original user question, used to compute semantic similarity.
+        faculty_name: Optional filter. Call get_faculties() to get valid values.
+
+    Returns:
+        JSON array of up to 15 authors ordered by semantic_relevance_score
+        descending, each with: expert (name (faculty)), matching_papers,
+        semantic_relevance_score, best_paper_sim, and top_matching_papers
+        (list of up to 3 {title, issued, cosine_sim} objects — read these
+        titles to confirm the topic is the author's core research focus).
+        External authors are excluded automatically.
+    """
+    return get_expert_evidence_internal(
         queries=queries,
         query=query,
         faculty_name=faculty_name
